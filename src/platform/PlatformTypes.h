@@ -128,4 +128,35 @@ struct NetInterface {
     std::optional<WifiAssociation> association;
 };
 
+// One temperature as the platform reports it. `id` is a key the backend picks and keeps
+// stable across ticks, because the collector caches a min/max per id; `kind` is the group
+// the UI sorts and picks the CPU reading out of, and `label` is the string it prints.
+// A backend with nothing to classify uses "motherboard".
+struct TemperatureReading {
+    QString id;
+    QString chip;
+    QString label;
+    QString kind;
+    double valueC = 0;
+};
+
+// A tachometer input. Only a header that actually reports rotation belongs here: a fan
+// node reading 0 is an empty header, and listing it would show a stopped fan that the
+// machine does not have.
+struct FanReading {
+    QString id;
+    QString chip;
+    QString label;
+    double rpm = 0;
+};
+
+// CPU package power. `watts` is empty unless a meter was read, and the two flags say
+// why: a meter that exists but cannot be opened is a permissions problem the UI can
+// explain, while no meter at all is a machine that does not report one.
+struct CpuPower {
+    std::optional<double> watts;
+    bool meterPresent = false;
+    bool meterReadable = false;
+};
+
 } // namespace platform

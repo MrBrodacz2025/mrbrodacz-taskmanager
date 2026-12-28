@@ -13,6 +13,8 @@
 #include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
 #include <QVariant>
 
 #include <sys/statvfs.h>
@@ -353,6 +355,152 @@ QVector<NetInterface> LinuxNetSource::readInterfaces() {
         out.append(i);
     }
     return out;
+}
+
+namespace {
+
+// The kernel names a sensor after its driver, never after what it measures, so the
+// friendly string has to be derived here rather than in the UI.
+QString humanLabel(const QString &hwmonName, const QString &labelFile, const QString &type) {
+    QString base = labelFile;
+    if (base.isEmpty()) {
+        if (hwmonName == QLatin1String("k10temp")) base = type == QLatin1String("Tctl") ? QStringLiteral("CPU (Tctl)") : QStringLiteral("CPU (%1)").arg(type);
+        else if (hwmonName == QLatin1String("coretemp")) base = QStringLiteral("CPU %1").arg(type);
+        else if (hwmonName == QLatin1String("nvme")) base = QStringLiteral("NVMe");
+        else if (hwmonName == QLatin1String("amdgpu") || hwmonName == QLatin1String("radeon")) base = QStringLiteral("GPU (%1)").arg(type.isEmpty() ? QStringLiteral("edge") : type);
+        else if (hwmonName == QLatin1String("nvidia")) base = QStringLiteral("GPU");
+        else base = hwmonName.isEmpty() ? type : QStringLiteral("%1 %2").arg(hwmonName, type);
+    }
+    return base;
+}
+
+QString sensorKind(const QString &hwmonName) {
+    if (hwmonName == QLatin1String("k10temp") || hwmonName == QLatin1String("coretemp") ||
+        hwmonName == QLatin1String("zenpower")) return QStringLiteral("cpu");
+    if (hwmonName == QLatin1String("nvidia") || hwmonName == QLatin1String("amdgpu") ||
+        hwmonName == QLatin1String("radeon") || hwmonName == QLatin1String("i915") ||
+        hwmonName == QLatin1String("xe")) return QStringLiteral("gpu");
+    if (hwmonName == QLatin1String("nvme")) return QStringLiteral("drive");
+    if (hwmonName.contains(QLatin1String("80211")) || hwmonName.contains(QLatin1String("phy")) ||
+        hwmonName == QLatin1String("mt7921_phy0")) return QStringLiteral("wifi");
+    if (hwmonName.startsWith(QLatin1String("r8169")) || hwmonName.startsWith(QLatin1String("ixgbe")) ||
+        hwmonName.startsWith(QLatin1String("igc"))) return QStringLiteral("nic");
+    return QStringLiteral("motherboard");
+}
+
+} // namespace
+
+QVector<TemperatureReading> LinuxSensorSource::readTemperatures() {
+    QVector<TemperatureReading> out;
+    const QDir hwmon(QStringLiteral("/sys/class/hwmon"));
+
+    for (const QString &dir : hwmon.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString base = hwmon.filePath(dir);
+        const QString name = sysfs::readText(base + QStringLiteral("/name"));
+        const QDir d(base);
+        for (const QString &f : d.entryList({QStringLiteral("temp*_input")}, QDir::Files)) {
+            const auto v = sysfs::readNumber(base + QLatin1Char('/') + f);
+            if (!v) continue;
+            const QString idx = QString(f).remove(QLatin1String("temp")).remove(QLatin1String("_input"));
+            const QString label = sysfs::readText(base + QStringLiteral("/temp") + idx + QStringLiteral("_label"));
+            TemperatureReading t;
+            // "chip/file" is the identity the collector keys its min/max on, so it has to
+            // survive a reboot of the enumeration order — which it does, because both
+            // halves come from the driver rather than from the hwmonN index.
+            t.id = QStringLiteral("%1/%2").arg(name, f);
+            t.chip = name;
+            t.label = humanLabel(name, label, idx);
+            t.kind = sensorKind(name);
+            t.valueC = *v / 1000.0;
+            out.append(t);
+        }
+    }
+
+    // thermal_zone fallback for boards without hwmon exposure
+    if (out.isEmpty()) {
+        const QDir tz(QStringLiteral("/sys/class/thermal"));
+        for (const QString &dir : tz.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs)) {
+            const auto v = sysfs::readNumber(tz.filePath(dir) + QStringLiteral("/temp"));
+            if (!v) continue;
+            const QString type = sysfs::readText(tz.filePath(dir) + QStringLiteral("/type"));
+            TemperatureReading t;
+            t.id = dir;
+            t.chip = type;
+            t.label = type;
+            t.kind = type.contains(QLatin1String("cpu")) ? QStringLiteral("cpu") : QStringLiteral("motherboard");
+            t.valueC = *v / 1000.0;
+            out.append(t);
+        }
+    }
+    return out;
+}
+
+QVector<FanReading> LinuxSensorSource::readFans() {
+    QVector<FanReading> out;
+    const QDir hwmon(QStringLiteral("/sys/class/hwmon"));
+    for (const QString &dir : hwmon.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString base = hwmon.filePath(dir);
+        const QString name = sysfs::readText(base + QStringLiteral("/name"));
+        const QDir d(base);
+        for (const QString &f : d.entryList({QStringLiteral("fan*_input")}, QDir::Files)) {
+            const auto v = sysfs::readNumber(base + QLatin1Char('/') + f);
+            if (!v || *v <= 0) continue;
+            const QString idx = QString(f).remove(QLatin1String("fan")).remove(QLatin1String("_input"));
+            FanReading fan;
+            fan.id = QStringLiteral("%1/%2").arg(name, f);
+            fan.chip = name;
+            fan.label = QStringLiteral("Fan %1").arg(idx);
+            fan.rpm = *v;
+            out.append(fan);
+        }
+    }
+    return out;
+}
+
+CpuPower LinuxSensorSource::readCpuPower() {
+    CpuPower power;
+    bool meterExists = false;   // a powercap/energy node is present…
+    bool meterReadable = false; // …and we could actually read it
+    const QDir pc(QStringLiteral("/sys/class/powercap"));
+    static const QRegularExpression re(QStringLiteral("^intel-rapl:\\d$|^amd_energy\\d$|^package-\\d$"));
+    for (const QString &dir : pc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!re.match(dir).hasMatch()) continue;
+        const QString energyPath = pc.filePath(dir) + QStringLiteral("/energy_uj");
+        if (QFileInfo::exists(energyPath)) {
+            meterExists = true;
+            QFile ef(energyPath);
+            if (ef.open(QIODevice::ReadOnly)) meterReadable = true; // permission ok
+        }
+        if (const auto prev = sysfs::readNumber(energyPath)) { // instantaneous watt meters
+            const auto in = sysfs::readNumber(pc.filePath(dir) + QStringLiteral("/power_uw"));
+            if (in && (!power.watts || *in / 1e6 > *power.watts)) power.watts = *in / 1e6;
+        }
+    }
+    // k10temp shows power on some boards
+    const QDir hwmon(QStringLiteral("/sys/class/hwmon"));
+    for (const QString &dir : hwmon.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (sysfs::readText(hwmon.filePath(dir) + QStringLiteral("/name")) != QLatin1String("k10temp")) continue;
+        if (const auto p = sysfs::readNumber(hwmon.filePath(dir) + QStringLiteral("/power1_average")))
+            if (!power.watts || *p / 1000.0 > *power.watts) power.watts = *p / 1000.0;
+    }
+    power.meterPresent = meterExists;
+    power.meterReadable = meterReadable;
+    return power;
+}
+
+std::optional<qint64> LinuxSystemSource::uptimeSeconds() {
+    const QByteArray up = sysfs::read(QStringLiteral("/proc/uptime"));
+    if (up.isEmpty()) return std::nullopt;
+    return qint64(up.split(' ').value(0).toDouble());
+}
+
+std::optional<int> LinuxSystemSource::runningProcesses() {
+    const QDir proc(QStringLiteral("/proc"));
+    if (!proc.exists()) return std::nullopt;
+    int n = 0;
+    for (const QString &e : proc.entryList(QDir::Dirs))
+        if (!e.isEmpty() && e.front().isDigit()) ++n;
+    return n;
 }
 
 } // namespace platform

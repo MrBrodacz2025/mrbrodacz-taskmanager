@@ -15,6 +15,8 @@ Platform::Platform() {
     memory_ = std::make_unique<LinuxMemorySource>();
     disk_ = std::make_unique<LinuxDiskSource>();
     net_ = std::make_unique<LinuxNetSource>();
+    sensor_ = std::make_unique<LinuxSensorSource>();
+    system_ = std::make_unique<LinuxSystemSource>();
 #else
     // No backend for this operating system. The collectors keep their unavailable
     // state, so the application still starts and says so on screen.
@@ -35,6 +37,8 @@ bool Platform::has(Capability capability) const {
     case MemoryTelemetry: return memory_ != nullptr;
     case DiskTelemetry: return disk_ != nullptr;
     case NetworkTelemetry: return net_ != nullptr;
+    case SensorTelemetry: return sensor_ != nullptr;
+    case SystemTelemetry: return system_ != nullptr;
     }
     return false;
 }

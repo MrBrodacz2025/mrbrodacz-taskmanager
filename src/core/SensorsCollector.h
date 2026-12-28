@@ -6,9 +6,12 @@
 
 #include "Series.h"
 
-// Generic hwmon/thermal sensor reader: CPU/GPU/NVME temperatures, fans,
-// power and system uptime. All sources are optional — a missing sensor is
-// reported as absent, never faked.
+namespace platform { class ISensorSource; class ISystemSource; }
+
+// Temperature, fan, CPU-power, uptime and process-count panel. All sources are optional —
+// a missing sensor is reported as absent, never faked. Where the numbers come from is a
+// platform::ISensorSource / ISystemSource decision; this class only keeps the min/max
+// history per sensor id and publishes the maps QML binds to.
 class SensorsCollector : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList sensors READ sensors NOTIFY sensorsChanged)
@@ -24,7 +27,11 @@ class SensorsCollector : public QObject {
     Q_PROPERTY(int processCount READ processCount NOTIFY uptimeChanged)
 
 public:
-    explicit SensorsCollector(QObject *parent = nullptr) : QObject(parent) {}
+    // Both sources are borrowed from platform::Platform; either may be null, in which
+    // case the panel keeps reporting itself unavailable.
+    explicit SensorsCollector(platform::ISensorSource *sensor, platform::ISystemSource *system,
+                              QObject *parent = nullptr)
+        : QObject(parent), sensor_(sensor), system_(system) {}
     double cpuTemp() const { return cpuTemp_; }
 
 public slots:
@@ -45,6 +52,8 @@ private:
     QVariantList tempHistory() const { return tempHist_.valuesList(); }
 
     QVariantList sensors_, fans_;
+    platform::ISensorSource *sensor_;
+    platform::ISystemSource *system_;
     Series tempHist_;
     double cpuTemp_ = -1, powerWatts_ = -1;
     QString powerAbsentReason_;

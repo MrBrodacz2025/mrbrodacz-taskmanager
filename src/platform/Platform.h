@@ -24,6 +24,8 @@ public:
         MemoryTelemetry,
         DiskTelemetry,
         NetworkTelemetry,
+        SensorTelemetry,
+        SystemTelemetry,
     };
 
     // Created on first use and kept for the life of the process: the sources hold
@@ -37,6 +39,8 @@ public:
     IMemorySource *memory() const { return memory_.get(); }
     IDiskSource *disk() const { return disk_.get(); }
     INetSource *net() const { return net_.get(); }
+    ISensorSource *sensor() const { return sensor_.get(); }
+    ISystemSource *system() const { return system_.get(); }
 
     // "linux" today; the empty string means no backend was compiled in, which the
     // About page shows so a screenshot can never be mistaken for a real reading.
@@ -53,6 +57,8 @@ private:
     std::unique_ptr<IMemorySource> memory_;
     std::unique_ptr<IDiskSource> disk_;
     std::unique_ptr<INetSource> net_;
+    std::unique_ptr<ISensorSource> sensor_;
+    std::unique_ptr<ISystemSource> system_;
     QString osId_;
 };
 

@@ -69,4 +69,28 @@ public:
     virtual QVector<NetInterface> readInterfaces() = 0;
 };
 
+class ISensorSource {
+public:
+    virtual ~ISensorSource() = default;
+
+    // Called at the refresh cadence. An implementation that has more than one place to
+    // look (Linux has hwmon and, for boards that expose nothing there, thermal zones)
+    // resolves that itself: the collector asks for temperatures, not for a fallback
+    // order.
+    virtual QVector<TemperatureReading> readTemperatures() = 0;
+    virtual QVector<FanReading> readFans() = 0;
+    virtual CpuPower readCpuPower() = 0;
+};
+
+class ISystemSource {
+public:
+    virtual ~ISystemSource() = default;
+
+    virtual std::optional<qint64> uptimeSeconds() = 0;
+
+    // Potentially the most expensive call in the layer — a full process table — so the
+    // collector decides how often to ask. nullopt when the count cannot be had.
+    virtual std::optional<int> runningProcesses() = 0;
+};
+
 } // namespace platform

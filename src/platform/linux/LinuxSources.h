@@ -47,4 +47,17 @@ public:
     QVector<NetInterface> readInterfaces() override;
 };
 
+class LinuxSensorSource : public ISensorSource {
+public:
+    QVector<TemperatureReading> readTemperatures() override;
+    QVector<FanReading> readFans() override;
+    CpuPower readCpuPower() override;
+};
+
+class LinuxSystemSource : public ISystemSource {
+public:
+    std::optional<qint64> uptimeSeconds() override;
+    std::optional<int> runningProcesses() override;
+};
+
 } // namespace platform
