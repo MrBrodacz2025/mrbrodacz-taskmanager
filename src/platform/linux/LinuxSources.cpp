@@ -14,11 +14,20 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QThread>
 #include <QVariant>
 
 #include <sys/statvfs.h>
+
+#include <cerrno>
+#include <pwd.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 namespace platform {
 
@@ -615,6 +624,175 @@ QVector<GpuCard> LinuxGpuSource::probeCards() {
 
         out.append(c);
     }
+    return out;
+}
+
+namespace {
+
+// uid -> login name. An id with no passwd entry is shown as its number, which is what
+// happens to processes started by a container user that does not exist on the host.
+QString accountName(uid_t uid) {
+    static QMutex m;
+    static QHash<uid_t, QString> cache;
+    QMutexLocker lock(&m);
+    if (cache.contains(uid)) return cache.value(uid);
+    QString name;
+    struct passwd pw {};
+    char buf[4096];
+    struct passwd *res = nullptr;
+    if (getpwuid_r(uid, &pw, buf, sizeof(buf), &res) == 0 && res)
+        name = QString::fromLocal8Bit(pw.pw_name);
+    else
+        name = QString::number(uid);
+    cache.insert(uid, name);
+    return name;
+}
+
+// The kernel's mask is a set of logical cpu numbers; the page shows a range list.
+QString formatAffinity(const cpu_set_t &set) {
+    QString out;
+    int runStart = -1;
+    const int n = CPU_SETSIZE;
+    for (int i = 0; i <= n; ++i) {
+        const bool on = i < n && CPU_ISSET(i, &set);
+        if (on && runStart < 0) runStart = i;
+        if (!on && runStart >= 0) {
+            if (!out.isEmpty()) out += QLatin1Char(',');
+            out += i - runStart == 1 ? QString::number(runStart)
+                                     : QStringLiteral("%1-%2").arg(runStart).arg(i - 1);
+            runStart = -1;
+        }
+    }
+    return out;
+}
+
+QList<int> parseCpuList(const QString &spec) {
+    QList<int> out;
+    for (const auto &part : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const auto range = part.trimmed().split(QLatin1Char('-'));
+        if (range.size() == 2)
+            for (int i = range.at(0).toInt(); i <= range.at(1).toInt(); ++i) out.append(i);
+        else if (range.size() == 1 && !range.at(0).trimmed().isEmpty())
+            out.append(range.at(0).trimmed().toInt());
+    }
+    return out;
+}
+
+} // namespace
+
+ProcessTableSample LinuxProcessSource::readTable() {
+    ProcessTableSample out;
+
+    // The units the counters are counted in. Without them a tick total cannot become a
+    // percentage and a page count cannot become bytes.
+    const long ticks = sysconf(_SC_CLK_TCK);
+    out.ticksPerSecond = ticks > 0 ? ticks : 100;
+    const long ps = sysconf(_SC_PAGESIZE);
+    out.pageSizeKb = ps > 0 ? ps / 1024 : 4;
+    out.memoryTotalKb = parsers::parseMeminfo(sysfs::read(QStringLiteral("/proc/meminfo")))
+                            .value(QStringLiteral("MemTotal")) / 1024;
+
+    // Aggregate CPU delta for percentage normalization.
+    for (const auto &line : sysfs::read(QStringLiteral("/proc/stat")).split('\n')) {
+        if (const auto t = parsers::parseCpuLine(QByteArrayView(line)); t && line.startsWith("cpu ")) {
+            out.totalCpuTicks = t->total();
+            break;
+        }
+    }
+    out.uptimeSeconds = sysfs::read(QStringLiteral("/proc/uptime")).split(' ').value(0).toDouble();
+
+    const QDir proc(QStringLiteral("/proc"));
+    for (const auto &entry : proc.entryList(QDir::Dirs)) {
+        if (!entry.front().isDigit()) continue;
+        const int pid = entry.toInt();
+        if (pid <= 0) continue;
+        const QString base = proc.filePath(entry);
+
+        const auto st = parsers::parsePidStat(sysfs::read(base + QStringLiteral("/stat")));
+        if (!st) continue; // exited between the directory listing and the read
+
+        ProcessSample p;
+        p.pid = pid;
+        p.ppid = st->ppid;
+        p.uid = QFileInfo(base).ownerId();
+        p.user = accountName(p.uid);
+        p.nice = st->nice;
+        p.threads = st->threads;
+        p.comm = st->comm;
+        p.state = st->state.toLatin1();
+        p.cpuTicks = st->utime + st->stime;
+        p.startTimeTicks = st->startTime;
+        p.rssPages = st->rssPages;
+        p.vsizeBytes = st->vsize;
+        // Empty for a kernel thread, whose exe link the kernel never fills in; the label
+        // the table gives it is the collector's choice, not this read's.
+        p.exe = QFileInfo(base + QStringLiteral("/exe")).symLinkTarget();
+        p.cmdline = QString::fromUtf8(sysfs::read(base + QStringLiteral("/cmdline"), 4096))
+                        .replace(QChar(0), QLatin1Char(' ')).trimmed();
+
+        const auto io = parsers::parsePidIo(sysfs::read(base + QStringLiteral("/io"), 4096));
+        if (io.contains(QStringLiteral("read_bytes"))) {
+            p.ioAvailable = true;
+            p.ioReadTotal = io.value(QStringLiteral("read_bytes"));
+            p.ioWriteTotal = io.value(QStringLiteral("write_bytes"));
+        }
+
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (sched_getaffinity(pid, sizeof(set), &set) == 0) p.affinity = formatAffinity(set);
+
+        out.processes.append(std::move(p));
+    }
+    return out;
+}
+
+QString LinuxProcessSource::terminate(int pid, bool force) {
+    if (kill(pid, force ? SIGKILL : SIGTERM) == 0) return {};
+    switch (errno) {
+    case EPERM: return QStringLiteral("Permission denied — the process belongs to another user.");
+    case ESRCH: return QStringLiteral("No such process.");
+    default:    return QStringLiteral("kill() failed (errno %1)").arg(errno);
+    }
+}
+
+QString LinuxProcessSource::setPriority(int pid, int niceValue) {
+    errno = 0;
+    if (setpriority(PRIO_PROCESS, pid, niceValue) == 0) return {};
+    if (errno == EPERM || errno == EACCES)
+        return QStringLiteral("Permission denied — you can only lower priority of your own processes, "
+                              "or raise it if you are allowed (see `man nice`).");
+    if (errno == ESRCH) return QStringLiteral("No such process.");
+    return QStringLiteral("setpriority() failed (errno %1)").arg(errno);
+}
+
+QString LinuxProcessSource::setAffinity(int pid, const QString &cpuList) {
+    const auto cpus = parseCpuList(cpuList);
+    if (cpus.isEmpty()) return QStringLiteral("Empty CPU list.");
+    const int maxCpu = int(QThread::idealThreadCount());
+    for (int c : cpus)
+        if (c < 0 || c >= CPU_SETSIZE || (maxCpu > 0 && c >= maxCpu))
+            return QStringLiteral("CPU %1 does not exist.").arg(c);
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c : cpus) CPU_SET(c, &set);
+    if (sched_setaffinity(pid, sizeof(set), &set) == 0) return {};
+    if (errno == EPERM) return QStringLiteral("Permission denied — not your process.");
+    if (errno == EINVAL) return QStringLiteral("Invalid affinity mask.");
+    return QStringLiteral("sched_setaffinity() failed (errno %1)").arg(errno);
+}
+
+QVariantMap LinuxProcessSource::readExtras(int pid) {
+    const QString base = QStringLiteral("/proc/") + QString::number(pid);
+    if (!QFileInfo::exists(base)) return {};
+    QVariantMap out;
+    out.insert(QStringLiteral("cwd"), QFileInfo(base + QStringLiteral("/cwd")).symLinkTarget());
+    out.insert(QStringLiteral("status"), QString::fromUtf8(sysfs::read(base + QStringLiteral("/status"), 16384)));
+    out.insert(QStringLiteral("cgroup"), QString::fromUtf8(sysfs::read(base + QStringLiteral("/cgroup"), 4096).trimmed()));
+    out.insert(QStringLiteral("fdCount"), QDir(base + QStringLiteral("/fd")).entryList(QDir::Files).size());
+    QVariantMap env;
+    const auto raw = parsers::parseEnviron(sysfs::read(base + QStringLiteral("/environ"), 16384));
+    for (auto it = raw.constBegin(); it != raw.constEnd(); ++it) env.insert(it.key(), it.value());
+    out.insert(QStringLiteral("environ"), env);
     return out;
 }
 

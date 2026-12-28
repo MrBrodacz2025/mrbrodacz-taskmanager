@@ -10,6 +10,7 @@
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
+#include <QVariantMap>
 #include <QVector>
 
 #include <optional>
@@ -182,6 +183,46 @@ struct GpuCard {
     std::optional<double> gpuClock;
     std::optional<double> memClock;
     std::optional<double> maxClock;
+};
+
+// One process as the operating system reports it: raw counters, no rates and no
+// percentages. The collector owns the delta maths because it owns the previous snapshot and
+// knows how long the tick was, so a backend that filled in a computed value would be
+// guessing at both. `affinity` is the "0-7,12" list the page prints, or empty where the
+// platform has no notion of pinning a task to numbered cores.
+struct ProcessSample {
+    int pid = 0;
+    int ppid = 0;
+    int uid = 0;
+    int nice = 0;
+    int threads = 0;
+    QString comm;
+    QString exe;
+    QString cmdline;
+    QString user;
+    QString affinity;
+    char state = '?';
+    quint64 cpuTicks = 0;
+    quint64 startTimeTicks = 0;
+    qint64 rssPages = 0;
+    quint64 vsizeBytes = 0;
+    quint64 ioReadTotal = 0;
+    quint64 ioWriteTotal = 0;
+    // false means the platform does not account disk I/O per process at all, which the
+    // table renders as the §4 "—" rather than as a process that reads nothing.
+    bool ioAvailable = false;
+};
+
+// A whole-table read plus the machine constants that turn its counters into rates. They
+// travel together on purpose: a tick count means nothing without the frequency it was
+// counted at and the aggregate it is a share of.
+struct ProcessTableSample {
+    QVector<ProcessSample> processes;
+    quint64 totalCpuTicks = 0;
+    double uptimeSeconds = 0;
+    qint64 ticksPerSecond = 0;
+    qint64 pageSizeKb = 0;
+    quint64 memoryTotalKb = 0;
 };
 
 } // namespace platform

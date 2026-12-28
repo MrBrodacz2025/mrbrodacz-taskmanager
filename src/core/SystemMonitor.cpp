@@ -22,7 +22,8 @@ SystemMonitor::SystemMonitor(QObject *parent) : QObject(parent) {
     //
     // Where the numbers come from is a platform::Platform decision: a collector is
     // handed the source for its capability, or nullptr when the running operating
-    // system has no backend, and it publishes nothing rather than a guess.
+    // system has no backend, and it publishes nothing rather than a guess. The heavy
+    // process-table read is dispatched to a QtConcurrent thread by ProcessModel itself.
     const platform::Platform &os = platform::Platform::get();
     cpu_ = new CpuCollector(os.cpu(), this);
     mem_ = new MemCollector(os.memory(), this);
@@ -30,7 +31,7 @@ SystemMonitor::SystemMonitor(QObject *parent) : QObject(parent) {
     net_ = new NetCollector(os.net(), this);
     sensors_ = new SensorsCollector(os.sensor(), os.system(), this);
     gpu_ = new GpuCollector(os.gpu(), this);
-    processes_ = new ProcessModel(this);
+    processes_ = new ProcessModel(os.process(), this);
     game_ = new GameMonitor(this);
     users_ = new UserSessionModel(this);
     users_->setProcessModel(processes_);

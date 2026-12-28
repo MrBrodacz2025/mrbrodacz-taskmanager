@@ -3,9 +3,9 @@
 // leaves the corresponding capability out of Platform::has() and returns nullptr
 // from the accessor, so the caller has exactly one way to be absent.
 //
-// All methods run on the GUI thread at the refresh cadence (250 ms … 10 s), so an
-// implementation may only do work that is cheap enough to do every tick. Anything
-// slower belongs in the collector's own async path, not behind this interface.
+// Methods run on the GUI thread at the refresh cadence (250 ms … 10 s), so an implementation
+// may only do work that is cheap enough to do every tick. The one exception is the process
+// table, which ProcessModel reads on a worker thread; that interface says so where it is declared.
 #pragma once
 
 #include "PlatformTypes.h"
@@ -112,6 +112,33 @@ public:
     // Driver version from wherever the platform records it when NVML is unusable — the
     // case of a loaded kernel module whose userspace NVML does not match it.
     virtual std::optional<QString> nvidiaDriverVersion() = 0;
+};
+
+// The process table is the widest platform dependency in the app: where the counters live,
+// how an account id becomes a name, whether a task can be pinned to cores, and which call
+// ends a process. This interface covers one read or one action on a pid; grouping, sorting,
+// per-second rates and every label the table shows stay in ProcessModel.
+class IProcessSource {
+public:
+    virtual ~IProcessSource() = default;
+
+    // The most expensive call in the layer: one pass over every live process. ProcessModel
+    // dispatches it to a QtConcurrent thread while the GUI thread keeps answering QML, so
+    // an implementation must be re-entrant and must not cache between calls.
+    virtual ProcessTableSample readTable() = 0;
+
+    // Actions return the empty string on success and the message to show the user otherwise.
+    // The wording names the platform's own mechanism because that is what the user can act
+    // on from a shell.
+    virtual QString terminate(int pid, bool force) = 0;
+    virtual QString setPriority(int pid, int niceValue) = 0;
+    virtual QString setAffinity(int pid, const QString &cpuList) = 0;
+
+    // Extras for the detail drawer: "cwd", "status", "cgroup", "fdCount" and "environ" (itself
+    // a map of the variables the platform could read). An empty map means the process is gone.
+    // Which variables are worth showing is the model's decision, so the backend hands over
+    // everything it can see and names nothing.
+    virtual QVariantMap readExtras(int pid) = 0;
 };
 
 } // namespace platform

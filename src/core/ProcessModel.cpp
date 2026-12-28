@@ -1,34 +1,16 @@
 #include "ProcessModel.h"
-#include "Parsers.h"
-#include "Sysfs.h"
 
-#include <pwd.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/resource.h>
-#include <sys/utsname.h>
-#include <unistd.h>
+#include "platform/TelemetrySources.h"
 
 #include <QCollator>
 #include <QDateTime>
-#include <QDir>
-#include <QFileInfo>
 #include <QFutureWatcher>
-#include <QMutex>
 #include <QSet>
-#include <QThread>
 #include <QtConcurrent>
 #include <cmath>
 
-ProcessModel::ProcessModel(QObject *parent) : QAbstractListModel(parent) {
-    hz_ = sysconf(_SC_CLK_TCK);
-    if (hz_ <= 0) hz_ = 100;
-    const long ps = sysconf(_SC_PAGESIZE);
-    pageKb_ = ps > 0 ? ps / 1024 : 4;
-    coreCount_ = QThread::idealThreadCount();
-    if (coreCount_ <= 0) coreCount_ = 1;
-    memTotalKb_ = parsers::parseMeminfo(sysfs::read(QStringLiteral("/proc/meminfo")))
-                      .value(QStringLiteral("MemTotal")) / 1024;
+ProcessModel::ProcessModel(platform::IProcessSource *source, QObject *parent)
+    : QAbstractListModel(parent), source_(source) {
     ioTimer_.start();
 }
 
@@ -77,40 +59,6 @@ QVariant ProcessModel::data(const QModelIndex &index, int role) const {
     return {};
 }
 
-static QString cachedUserName(uid_t uid) {
-    static QMutex m;
-    static QHash<uid_t, QString> cache;
-    QMutexLocker lock(&m);
-    if (cache.contains(uid)) return cache.value(uid);
-    QString name;
-    struct passwd pw {};
-    char buf[4096];
-    struct passwd *res = nullptr;
-    if (getpwuid_r(uid, &pw, buf, sizeof(buf), &res) == 0 && res)
-        name = QString::fromLocal8Bit(pw.pw_name);
-    else
-        name = QString::number(uid);
-    cache.insert(uid, name);
-    return name;
-}
-
-static QString formatAffinity(const cpu_set_t &set) {
-    QString out;
-    int runStart = -1;
-    const int n = CPU_SETSIZE;
-    for (int i = 0; i <= n; ++i) {
-        const bool on = i < n && CPU_ISSET(i, &set);
-        if (on && runStart < 0) runStart = i;
-        if (!on && runStart >= 0) {
-            if (!out.isEmpty()) out += QLatin1Char(',');
-            out += i - runStart == 1 ? QString::number(runStart)
-                                     : QStringLiteral("%1-%2").arg(runStart).arg(i - 1);
-            runStart = -1;
-        }
-    }
-    return out;
-}
-
 void ProcessModel::refresh() {
     if (scanWatcher_) return; // one scan at a time; ticks are skipped while busy
     scanWatcher_ = new QFutureWatcher<ScanResult>(this);
@@ -120,92 +68,77 @@ void ProcessModel::refresh() {
         scanWatcher_ = nullptr;
     });
     const double ioElapsed = std::max(0.05, double(ioTimer_.restart()) / 1000.0);
-    scanWatcher_->setFuture(QtConcurrent::run(&ProcessModel::scan, prevRows_, prevTotalTicks_,
-                                              ioElapsed, pageKb_, hz_, memTotalKb_));
+    scanWatcher_->setFuture(QtConcurrent::run(&ProcessModel::scan, source_, prevRows_,
+                                              prevTotalTicks_, ioElapsed));
 }
 
 // Runs on a QtConcurrent thread — only local/copied state may be touched.
-ProcessModel::ScanResult ProcessModel::scan(QHash<int, Row> prev, quint64 prevTotalTicks,
-                                            double ioElapsed, qint64 pageKb, qint64 hz,
-                                            quint64 memTotalKb) {
+ProcessModel::ScanResult ProcessModel::scan(platform::IProcessSource *source,
+                                           QHash<int, Row> prev, quint64 prevTotalTicks,
+                                           double ioElapsed) {
     ScanResult res;
-    // Aggregate CPU delta for percentage normalization.
-    quint64 totalTicks = 0;
-    for (const auto &line : sysfs::read(QStringLiteral("/proc/stat")).split('\n')) {
-        if (const auto t = parsers::parseCpuLine(QByteArrayView(line)); t && line.startsWith("cpu ")) {
-            totalTicks = t->total();
-            break;
-        }
-    }
+    if (!source) return res; // no process accounting here: an empty table, not a fake one
+
+    const platform::ProcessTableSample sample = source->readTable();
+    const quint64 totalTicks = sample.totalCpuTicks;
     const quint64 dTotal = prevTotalTicks ? (totalTicks > prevTotalTicks ? totalTicks - prevTotalTicks : 1) : 0;
 
-    const double uptimeSec = sysfs::read(QStringLiteral("/proc/uptime")).split(' ').value(0).toDouble();
+    // The units come with the table so a counter read against a reloaded kernel cannot be
+    // divided by the frequency it was not counted at.
+    const double hz = sample.ticksPerSecond > 0 ? double(sample.ticksPerSecond) : 100.0;
+    const qint64 pageKb = sample.pageSizeKb > 0 ? sample.pageSizeKb : 4;
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
     QVector<Row> next;
-    QDir proc(QStringLiteral("/proc"));
-    for (const auto &entry : proc.entryList(QDir::Dirs)) {
-        if (!entry.front().isDigit()) continue;
-        const int pid = entry.toInt();
-        if (pid <= 0) continue;
-        const QString base = proc.filePath(entry);
-
-        const auto st = parsers::parsePidStat(sysfs::read(base + QStringLiteral("/stat")));
-        if (!st) continue;
-
+    next.reserve(sample.processes.size());
+    for (const auto &p : sample.processes) {
         Row r;
-        r.pid = pid;
-        r.ppid = st->ppid;
-        r.comm = st->comm;
-        r.name = st->comm;
-        r.state = st->state.toLatin1();
-        r.nice = st->nice;
-        r.threads = st->threads;
-        r.rss = st->rssPages * pageKb * 1024;
-        r.vsz = st->vsize;
-        r.cpuTicks = st->utime + st->stime;
-        r.startedMs = qint64(nowMs - (uptimeSec - double(st->startTime) / double(hz)) * 1000.0);
-        r.memPercent = memTotalKb ? 100.0 * double(r.rss / 1024) / double(memTotalKb) : 0.0;
+        r.pid = p.pid;
+        r.ppid = p.ppid;
+        r.uid = p.uid;
+        r.user = p.user;
+        r.nice = p.nice;
+        r.threads = p.threads;
+        r.comm = p.comm;
+        r.name = p.comm;
+        r.state = p.state;
+        r.rss = p.rssPages * pageKb * 1024;
+        r.vsz = p.vsizeBytes;
+        r.cpuTicks = p.cpuTicks;
+        r.affinity = p.affinity;
+        r.startedMs = qint64(nowMs - (sample.uptimeSeconds - double(p.startTimeTicks) / hz) * 1000.0);
+        r.memPercent = sample.memoryTotalKb ? 100.0 * double(r.rss / 1024) / double(sample.memoryTotalKb) : 0.0;
 
-        r.exe = QFileInfo(base + QStringLiteral("/exe")).symLinkTarget();
-        if (r.exe.isEmpty()) r.exe = QStringLiteral("[kernel]");
+        // A process whose executable cannot be read is a kernel thread; the table groups by
+        // the executable's file name and falls back to the task name when there is none.
+        r.exe = p.exe.isEmpty() ? QStringLiteral("[kernel]") : p.exe;
         const QString exeBase = r.exe.section(QLatin1Char('/'), -1);
         r.group = exeBase.isEmpty() ? r.comm : exeBase;
-        r.cmdline = QString::fromUtf8(sysfs::read(base + QStringLiteral("/cmdline"), 4096))
-                        .replace(QChar(0), QLatin1Char(' ')).trimmed();
+        r.cmdline = p.cmdline;
 
-        r.uid = QFileInfo(base).ownerId();
-        r.user = cachedUserName(r.uid);
-
-        if (dTotal && prev.contains(pid)) {
-            const quint64 prevTicks = prev.value(pid).cpuTicks;
-            r.cpu = st->utime + st->stime >= prevTicks
-                        ? 100.0 * double(st->utime + st->stime - prevTicks) / double(dTotal) : 0.0;
+        if (dTotal && prev.contains(p.pid)) {
+            const quint64 prevTicks = prev.value(p.pid).cpuTicks;
+            r.cpu = p.cpuTicks >= prevTicks
+                        ? 100.0 * double(p.cpuTicks - prevTicks) / double(dTotal) : 0.0;
         } else {
             r.cpu = 0.0; // first sighting: no baseline, don't invent one
         }
 
-        const auto io = parsers::parsePidIo(sysfs::read(base + QStringLiteral("/io"), 4096));
-        if (io.contains(QStringLiteral("read_bytes"))) {
+        if (p.ioAvailable) {
             r.ioAvailable = true;
-            r.ioReadTotal = io.value(QStringLiteral("read_bytes"));
-            r.ioWriteTotal = io.value(QStringLiteral("write_bytes"));
-            if (prev.contains(pid) && ioElapsed > 0.05) {
-                const auto &p = prev.value(pid);
-                r.ioRead = std::max(0.0, double(r.ioReadTotal - p.ioReadTotal) / ioElapsed);
-                r.ioWrite = std::max(0.0, double(r.ioWriteTotal - p.ioWriteTotal) / ioElapsed);
+            r.ioReadTotal = p.ioReadTotal;
+            r.ioWriteTotal = p.ioWriteTotal;
+            if (prev.contains(p.pid) && ioElapsed > 0.05) {
+                const auto &last = prev.value(p.pid);
+                r.ioRead = std::max(0.0, double(r.ioReadTotal - last.ioReadTotal) / ioElapsed);
+                r.ioWrite = std::max(0.0, double(r.ioWriteTotal - last.ioWriteTotal) / ioElapsed);
             } else {
                 r.ioRead = 0; r.ioWrite = 0;
             }
         }
 
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        if (sched_getaffinity(pid, sizeof(set), &set) == 0)
-            r.affinity = formatAffinity(set);
-
         // carry GPU memory from the previous cycle across the async gap
-        if (prev.contains(pid)) r.gpuMemMb = prev.value(pid).gpuMemMb;
+        if (prev.contains(p.pid)) r.gpuMemMb = prev.value(p.pid).gpuMemMb;
         next.append(std::move(r));
     }
 
@@ -400,59 +333,30 @@ void ProcessModel::setGpuProcessUsage(const QVariantMap &usage) {
         emit dataChanged(index(0), index(view_.size() - 1), {GpuMemRole});
 }
 
+// Control operations are one call into the platform each. The message a failure produces
+// names that platform's mechanism, so it is written by the backend that owns it.
 QString ProcessModel::terminate(int pid, bool force) {
-    if (kill(pid, force ? SIGKILL : SIGTERM) == 0) return {};
-    switch (errno) {
-    case EPERM: return QStringLiteral("Permission denied — the process belongs to another user.");
-    case ESRCH: return QStringLiteral("No such process.");
-    default:    return QStringLiteral("kill() failed (errno %1)").arg(errno);
-    }
+    if (!source_) return QStringLiteral("Process control is unavailable on this platform.");
+    return source_->terminate(pid, force);
 }
 
 QString ProcessModel::setPriority(int pid, int niceValue) {
-    errno = 0;
-    if (setpriority(PRIO_PROCESS, pid, niceValue) == 0) return {};
-    if (errno == EPERM || errno == EACCES)
-        return QStringLiteral("Permission denied — you can only lower priority of your own processes, "
-                              "or raise it if you are allowed (see `man nice`).");
-    if (errno == ESRCH) return QStringLiteral("No such process.");
-    return QStringLiteral("setpriority() failed (errno %1)").arg(errno);
-}
-
-static QList<int> parseCpuList(const QString &spec) {
-    QList<int> out;
-    for (const auto &part : spec.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-        const auto range = part.trimmed().split(QLatin1Char('-'));
-        if (range.size() == 2)
-            for (int i = range.at(0).toInt(); i <= range.at(1).toInt(); ++i) out.append(i);
-        else if (range.size() == 1 && !range.at(0).trimmed().isEmpty())
-            out.append(range.at(0).trimmed().toInt());
-    }
-    return out;
+    if (!source_) return QStringLiteral("Process control is unavailable on this platform.");
+    return source_->setPriority(pid, niceValue);
 }
 
 QString ProcessModel::setAffinity(int pid, const QString &cpuList) {
-    const auto cpus = parseCpuList(cpuList);
-    if (cpus.isEmpty()) return QStringLiteral("Empty CPU list.");
-    const int maxCpu = int(QThread::idealThreadCount());
-    for (int c : cpus)
-        if (c < 0 || c >= CPU_SETSIZE || (maxCpu > 0 && c >= maxCpu))
-            return QStringLiteral("CPU %1 does not exist.").arg(c);
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    for (int c : cpus) CPU_SET(c, &set);
-    if (sched_setaffinity(pid, sizeof(set), &set) == 0) return {};
-    if (errno == EPERM) return QStringLiteral("Permission denied — not your process.");
-    if (errno == EINVAL) return QStringLiteral("Invalid affinity mask.");
-    return QStringLiteral("sched_setaffinity() failed (errno %1)").arg(errno);
+    if (!source_) return QStringLiteral("Process control is unavailable on this platform.");
+    return source_->setAffinity(pid, cpuList);
 }
 
 QVariantMap ProcessModel::details(int pid) const {
     QVariantMap out;
-    const QString base = QStringLiteral("/proc/") + QString::number(pid);
-    if (!QFileInfo::exists(base)) return out;
+    if (!source_) return out;
+    const QVariantMap extras = source_->readExtras(pid); // empty == the process is gone
+    if (extras.isEmpty()) return out;
     {
-        std::lock_guard<std::recursive_mutex> lock(mutex_); // only guard the snapshot read, not /proc I/O
+        std::lock_guard<std::recursive_mutex> lock(mutex_); // only guard the snapshot read, not the I/O
         for (const auto &r : rows_)
             if (r.pid == pid) {
             out.insert(QStringLiteral("pid"), r.pid);
@@ -473,12 +377,14 @@ QVariantMap ProcessModel::details(int pid) const {
                 break;
             }
     }
-    out.insert(QStringLiteral("cwd"), QFileInfo(base + QStringLiteral("/cwd")).symLinkTarget());
-    out.insert(QStringLiteral("status"), QString::fromUtf8(sysfs::read(base + QStringLiteral("/status"), 16384)));
-    out.insert(QStringLiteral("cgroup"), QString::fromUtf8(sysfs::read(base + QStringLiteral("/cgroup"), 4096).trimmed()));
-    out.insert(QStringLiteral("fdCount"), QDir(base + QStringLiteral("/fd")).entryList(QDir::Files).size());
-    const auto env = parsers::parseEnviron(sysfs::read(base + QStringLiteral("/environ"), 16384));
+    out.insert(QStringLiteral("cwd"), extras.value(QStringLiteral("cwd")));
+    out.insert(QStringLiteral("status"), extras.value(QStringLiteral("status")));
+    out.insert(QStringLiteral("cgroup"), extras.value(QStringLiteral("cgroup")));
+    out.insert(QStringLiteral("fdCount"), extras.value(QStringLiteral("fdCount")));
+    const auto env = extras.value(QStringLiteral("environ")).toMap();
     QVariantMap envOut;
+    // Only variables that explain how the process was launched — a game, a Wine prefix,
+    // a session type. Everything else in an environment is the user's own.
     static const QStringList whitelist = {
         QStringLiteral("DISPLAY"), QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("XDG_SESSION_TYPE"),
         QStringLiteral("XDG_CURRENT_DESKTOP"), QStringLiteral("LANG"), QStringLiteral("MANGOHUD"),

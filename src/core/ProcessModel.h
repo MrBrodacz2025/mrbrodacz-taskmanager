@@ -9,10 +9,11 @@
 #include <mutex>
 
 template <class T> class QFutureWatcher;
+namespace platform { class IProcessSource; }
 
-// Live process list built from /proc. Collection runs on the sampler thread;
-// view filtering/sorting for the process table lives here because the Qt
-// 6.10+ QML SortFilterProxyModel cannot express multi-role text search.
+// Live process list built from the platform's process table. Collection runs on the sampler
+// thread; view filtering/sorting for the process table lives here because the Qt 6.10+ QML
+// SortFilterProxyModel cannot express multi-role text search.
 class ProcessModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged) // rows after filter
@@ -46,7 +47,9 @@ public:
         qint64 startedMs = 0;
     };
 
-    explicit ProcessModel(QObject *parent = nullptr);
+    // The source is borrowed from platform::Platform and may be null, in which case the
+    // table stays empty and every control operation reports that it is unavailable.
+    explicit ProcessModel(platform::IProcessSource *source, QObject *parent = nullptr);
 
     int rowCount(const QModelIndex & = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -87,10 +90,10 @@ private:
         QHash<int, Row> prev;      // snapshot for the next cycle's deltas
         quint64 totalTicks = 0;
     };
-    // Heavy /proc work runs on a QtConcurrent thread; the model itself stays
+    // Reading the whole table runs on a QtConcurrent thread; the model itself stays
     // on the GUI thread so QML bindings may connect to its notify signals.
-    static ScanResult scan(QHash<int, Row> prev, quint64 prevTotalTicks, double ioElapsed,
-                           qint64 pageKb, qint64 hz, quint64 memTotalKb);
+    static ScanResult scan(platform::IProcessSource *source, QHash<int, Row> prev,
+                           quint64 prevTotalTicks, double ioElapsed);
     void applyScan(const ScanResult &res);
 
     void recomputeView(const QVector<Row> &src, QVector<int> &out) const;
@@ -98,6 +101,7 @@ private:
     void applyViewLocked();
 
     QVector<Row> rows_;
+    platform::IProcessSource *source_;
     QVector<int> view_;                    // rows_ indices in display order
     mutable std::recursive_mutex mutex_; // views may re-enter rowCount/data on signal
     QString sortRole_ = QStringLiteral("cpu");
@@ -107,8 +111,4 @@ private:
     QElapsedTimer ioTimer_;
     QFutureWatcher<ScanResult> *scanWatcher_ = nullptr;
     quint64 prevTotalTicks_ = 0;
-    int coreCount_ = 1;
-    qint64 hz_ = 100;
-    qint64 pageKb_ = 4;
-    quint64 memTotalKb_ = 0;
 };

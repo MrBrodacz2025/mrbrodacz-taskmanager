@@ -27,6 +27,7 @@ public:
         SensorTelemetry,
         SystemTelemetry,
         GpuTelemetry,
+        ProcessTelemetry,
     };
 
     // Created on first use and kept for the life of the process: the sources hold
@@ -43,6 +44,7 @@ public:
     ISensorSource *sensor() const { return sensor_.get(); }
     ISystemSource *system() const { return system_.get(); }
     IGpuSource *gpu() const { return gpu_.get(); }
+    IProcessSource *process() const { return process_.get(); }
 
     // "linux" today; the empty string means no backend was compiled in, which the
     // About page shows so a screenshot can never be mistaken for a real reading.
@@ -62,6 +64,7 @@ private:
     std::unique_ptr<ISensorSource> sensor_;
     std::unique_ptr<ISystemSource> system_;
     std::unique_ptr<IGpuSource> gpu_;
+    std::unique_ptr<IProcessSource> process_;
     QString osId_;
 };
 

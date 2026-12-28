@@ -74,4 +74,13 @@ private:
     QHash<QString, QString> slotNames_;
 };
 
+class LinuxProcessSource : public IProcessSource {
+public:
+    ProcessTableSample readTable() override;
+    QString terminate(int pid, bool force) override;
+    QString setPriority(int pid, int niceValue) override;
+    QString setAffinity(int pid, const QString &cpuList) override;
+    QVariantMap readExtras(int pid) override;
+};
+
 } // namespace platform
