@@ -29,7 +29,7 @@ SystemMonitor::SystemMonitor(QObject *parent) : QObject(parent) {
     disk_ = new DiskCollector(os.disk(), this);
     net_ = new NetCollector(os.net(), this);
     sensors_ = new SensorsCollector(os.sensor(), os.system(), this);
-    gpu_ = new GpuCollector(this);
+    gpu_ = new GpuCollector(os.gpu(), this);
     processes_ = new ProcessModel(this);
     game_ = new GameMonitor(this);
     users_ = new UserSessionModel(this);

@@ -159,4 +159,29 @@ struct CpuPower {
     bool meterReadable = false;
 };
 
+// A graphics adapter the platform can see on its own, without NVML. `vendor` is the
+// lowercase name the UI matches on ("amd", "intel", "nvidia"); the six metrics the charts
+// plot are optional here and become the collector's -1 "not reported" sentinel there, so a
+// platform that cannot measure something never contributes a plausible zero. `backend` is
+// the string the page prints to say which interface answered.
+struct GpuCard {
+    QString card;
+    QString vendor;
+    QString pciSlot;
+    QString name;
+    QString backend;
+    QString driver;
+    std::optional<double> utilization;
+    std::optional<double> memUtilization;
+    std::optional<double> temperatureC;
+    std::optional<double> powerWatts;
+    std::optional<double> powerMinLimit;
+    std::optional<double> powerMaxLimit;
+    std::optional<double> vramUsed;
+    std::optional<double> vramTotal;
+    std::optional<double> gpuClock;
+    std::optional<double> memClock;
+    std::optional<double> maxClock;
+};
+
 } // namespace platform

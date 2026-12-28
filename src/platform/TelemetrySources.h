@@ -93,4 +93,25 @@ public:
     virtual std::optional<int> runningProcesses() = 0;
 };
 
+class IGpuSource {
+public:
+    virtual ~IGpuSource() = default;
+
+    // NVML's API is NVIDIA's own and identical on every OS the driver ships for, so the
+    // call sequence stays in the collector; the only platform question is where the
+    // library is. First entry is the plain soname, later ones are the paths a driver
+    // installed outside the loader's search path ends up at. The collector also uses the
+    // first entry to name the library in its "not found" message.
+    virtual QStringList nvmlCandidates() = 0;
+
+    // Adapters visible without NVML, asked every tick: a card can appear or disappear.
+    // A backend that names devices through an external tool caches the name per slot,
+    // because the tool is slow and the answer is not going to change.
+    virtual QVector<GpuCard> probeCards() = 0;
+
+    // Driver version from wherever the platform records it when NVML is unusable — the
+    // case of a loaded kernel module whose userspace NVML does not match it.
+    virtual std::optional<QString> nvidiaDriverVersion() = 0;
+};
+
 } // namespace platform

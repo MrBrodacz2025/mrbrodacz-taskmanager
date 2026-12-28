@@ -60,4 +60,18 @@ public:
     std::optional<int> runningProcesses() override;
 };
 
+class LinuxGpuSource : public IGpuSource {
+public:
+    QStringList nvmlCandidates() override;
+    QVector<GpuCard> probeCards() override;
+    std::optional<QString> nvidiaDriverVersion() override;
+
+private:
+    QString slotName(const QString &slot);
+
+    // lspci is a subprocess; the product name of a PCI slot does not change while the
+    // system is up, so it is looked up once per slot.
+    QHash<QString, QString> slotNames_;
+};
+
 } // namespace platform

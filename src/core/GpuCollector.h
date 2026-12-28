@@ -5,11 +5,12 @@
 #include <QVariant>
 
 class PolkitRunner;
+namespace platform { class IGpuSource; }
 
 // Multi-vendor GPU monitor:
-//  - NVIDIA via NVML (libnvidia-ml.so.1 loaded at runtime; absent driver handled)
-//  - AMD via /sys/class/drm + hwmon (amdgpu)
-//  - Intel via /sys/class/drm gt_*_freq + hwmon
+//  - NVIDIA via NVML — the API is NVIDIA's own and the same on every OS it ships on, so
+//    the call sequence lives here and only the library's location comes from the platform
+//  - AMD and Intel via whatever the platform's IGpuSource can see (sysfs on Linux)
 // Unavailable metrics stay empty/negative; nothing is ever fabricated.
 class GpuCollector : public QObject {
     Q_OBJECT
@@ -46,7 +47,9 @@ class GpuCollector : public QObject {
     Q_PROPERTY(QVariantMap processUsage READ processUsage NOTIFY devicesChanged)
 
 public:
-    explicit GpuCollector(QObject *parent = nullptr);
+    // The source is borrowed from platform::Platform and may be null, in which case no
+    // adapter is ever published — the GPU pages read "no GPU detected", not "0 %".
+    explicit GpuCollector(platform::IGpuSource *source, QObject *parent = nullptr);
     ~GpuCollector() override;
     QVariantMap processUsage() const { return procUsage_; }
     // C++ consumers (Notifier) read the primary device directly.
@@ -97,11 +100,11 @@ private:
     QVariantList tempHistory() const { return tempHist_.valuesList(); }
     QVariantList powerHistory() const { return powerHist_.valuesList(); }
 
-    void probeSysfsGpus(QVariantList &devices, const QString &nvidiaDriver, bool nvmlHandled);
     bool readNvml(QVariantList &devices, QVariantMap &procUsage);
     void recomputeLimitFlags();
 
     QVariantList devices_;
+    platform::IGpuSource *source_;
     QVariantMap primary_;
     QVariantMap procUsage_;
     Series utilHist_, vramHist_, tempHist_, powerHist_;

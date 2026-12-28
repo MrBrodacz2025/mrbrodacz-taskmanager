@@ -1,13 +1,9 @@
 #include "GpuCollector.h"
 #include "PolkitRunner.h"
-#include "Sysfs.h"
+#include "platform/TelemetrySources.h"
 
 #include <QDateTime>
-#include <QDir>
-#include <QFileInfo>
 #include <QLibrary>
-#include <QProcess>
-#include <QRegularExpression>
 #include <QVector>
 #include <cstring>
 
@@ -37,11 +33,9 @@ struct NvmlPrivate {
     int (*fanSpeed)(nvmlDevice_t, unsigned *) = nullptr;
     int (*gfxTasks)(nvmlDevice_t, nvmlProcInfo *, unsigned *) = nullptr;
 
-    NvmlPrivate() {
+    explicit NvmlPrivate(const QStringList &candidates) {
         lib.setLoadHints(QLibrary::ResolveAllSymbolsHint);
-        for (const QString &c : {QStringLiteral("libnvidia-ml.so.1"),
-                                 QStringLiteral("/usr/lib64/nvidia/libnvidia-ml.so.1"),
-                                 QStringLiteral("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1")}) {
+        for (const QString &c : candidates) {
             lib.setFileName(c);
             if (lib.load()) break;
         }
@@ -68,7 +62,8 @@ struct NvmlPrivate {
     QString err(int rc) const { return errorString && rc ? QString::fromLatin1(errorString(rc)) : QStringLiteral("NVML error %1").arg(rc); }
 };
 
-GpuCollector::GpuCollector(QObject *parent) : QObject(parent) {}
+GpuCollector::GpuCollector(platform::IGpuSource *source, QObject *parent)
+    : QObject(parent), source_(source) {}
 
 GpuCollector::~GpuCollector() {
     if (nvmlUp_ && nvml_ && nvml_->ok && nvml_->shutdown) nvml_->shutdown();
@@ -78,21 +73,6 @@ GpuCollector::~GpuCollector() {
 void GpuCollector::setWindowSeconds(int s) {
     for (Series *h : {&utilHist_, &vramHist_, &tempHist_, &powerHist_}) h->setWindowMs(s * 1000);
     emit historyChanged();
-}
-
-static QString lspciName(const QString &slot) {
-    static QHash<QString, QString> cache;
-    if (cache.contains(slot)) return cache.value(slot);
-    QString out;
-    QProcess p;
-    p.start(QStringLiteral("lspci"), {QStringLiteral("-s"), slot});
-    if (p.waitForFinished(1500)) {
-        const QString line = QString::fromUtf8(p.readAllStandardOutput());
-        const int colon = line.indexOf(QLatin1String(": ", line.indexOf(slot) + slot.size()));
-        if (colon > 0) out = line.mid(colon + 2).trimmed();
-    }
-    cache.insert(slot, out);
-    return out;
 }
 
 // Return codes that mean the driver session can no longer answer, so nothing
@@ -109,10 +89,18 @@ static bool nvmlSessionDead(int rc) {
 // A dead session is closed here and reopened by the next refresh(), which is the
 // driver-reload safety the per-cycle pair used to provide.
 bool GpuCollector::readNvml(QVariantList &devices, QVariantMap &procUsage) {
+    if (!source_) {
+        nvmlFailed_ = true;
+        nvmlError_ = QStringLiteral("NVML is unavailable on this platform");
+        return false;
+    }
     if (!nvml_->ok) {
         nvmlFailed_ = true;
-        nvmlError_ = nvml_->lib.isLoaded() ? QStringLiteral("NVML ABI incomplete")
-                                           : QStringLiteral("libnvidia-ml.so.1 not found");
+        // Naming the library the platform asked for, rather than a hard-coded soname, so
+        // the reason stays true wherever the backend points somewhere else.
+        nvmlError_ = nvml_->lib.isLoaded()
+            ? QStringLiteral("NVML ABI incomplete")
+            : QStringLiteral("%1 not found").arg(source_->nvmlCandidates().value(0));
         return false;
     }
     if (!nvmlUp_) {
@@ -213,18 +201,42 @@ void GpuCollector::refresh() {
     QVariantList devices;
     QVariantMap procUsage;
 
-    if (!nvml_) nvml_ = new NvmlPrivate();
+    if (!nvml_) nvml_ = new NvmlPrivate(source_ ? source_->nvmlCandidates() : QStringList());
 
-    QString nvidiaDriver;
-    { // /proc/driver/nvidia works even when NVML mismatches (module loaded)
-        const QString info = sysfs::readText(QStringLiteral("/proc/driver/nvidia/version"));
-        static const QRegularExpression re(QStringLiteral("Kernel Module\\s+([\\d.]+)"));
-        if (const auto m = re.match(info); m.hasMatch()) nvidiaDriver = m.captured(1);
-    }
+    // Read even when NVML works: this is the fallback that still answers when the loaded
+    // kernel module and the userspace library disagree.
+    const QString nvidiaDriver = source_ ? source_->nvidiaDriverVersion().value_or(QString())
+                                         : QString();
 
     const bool nvmlWorks = readNvml(devices, procUsage);
 
-    probeSysfsGpus(devices, nvidiaDriver, nvmlWorks);
+    if (source_) {
+        for (const auto &c : source_->probeCards()) {
+            // NVML already enumerated NVIDIA GPUs with richer data — no sysfs duplicates.
+            if (nvmlWorks && c.vendor == QLatin1String("nvidia")) continue;
+            QVariantMap d;
+            d[QStringLiteral("card")] = c.card;
+            d[QStringLiteral("vendor")] = c.vendor;
+            d[QStringLiteral("pciSlot")] = c.pciSlot;
+            d[QStringLiteral("name")] = c.name;
+            d[QStringLiteral("backend")] = c.backend;
+            // The six metrics the charts plot always exist in the map; "not reported" is
+            // the -1 the UI already knows how to hide, never a zero.
+            d[QStringLiteral("utilization")] = c.utilization.value_or(-1.0);
+            d[QStringLiteral("memUtilization")] = c.memUtilization.value_or(-1.0);
+            d[QStringLiteral("temperature")] = c.temperatureC.value_or(-1.0);
+            d[QStringLiteral("powerWatts")] = c.powerWatts.value_or(-1.0);
+            d[QStringLiteral("powerMinLimit")] = c.powerMinLimit.value_or(-1.0);
+            d[QStringLiteral("powerMaxLimit")] = c.powerMaxLimit.value_or(-1.0);
+            if (c.vramUsed) d[QStringLiteral("vramUsed")] = *c.vramUsed;
+            if (c.vramTotal) d[QStringLiteral("vramTotal")] = *c.vramTotal;
+            if (!c.driver.isEmpty()) d[QStringLiteral("driver")] = c.driver;
+            if (c.gpuClock) d[QStringLiteral("gpuClock")] = *c.gpuClock;
+            if (c.memClock) d[QStringLiteral("memClock")] = *c.memClock;
+            if (c.maxClock) d[QStringLiteral("maxClock")] = *c.maxClock;
+            devices.append(d);
+        }
+    }
 
     // Primary GPU: discrete first (nvidia → amd → intel)
     for (const QString &v : {QStringLiteral("nvidia"), QStringLiteral("amd"), QStringLiteral("intel")})
@@ -262,88 +274,6 @@ void GpuCollector::refresh() {
     emit devicesChanged();
     emit primaryChanged();
     emit historyChanged();
-}
-
-void GpuCollector::probeSysfsGpus(QVariantList &devices, const QString &nvidiaDriver, bool nvmlHandled) {
-    int nvidiaSeen = 0;
-    const QDir drm(QStringLiteral("/sys/class/drm"));
-    for (const auto &card : drm.entryList({QStringLiteral("card[0-9]")}, QDir::Dirs)) {
-        const QString devPath = drm.filePath(card) + QStringLiteral("/device");
-        const QString vendor = sysfs::readText(devPath + QStringLiteral("/vendor"));
-        const QString slotBase = QFileInfo(devPath).symLinkTarget().isEmpty()
-            ? QFileInfo(devPath + QStringLiteral("/..")).fileName()
-            : QFileInfo(devPath).symLinkTarget();
-        QString slot = QFileInfo(slotBase).fileName();
-        if (slot.startsWith(QStringLiteral("../"))) slot = slot.mid(3);
-
-        QVariantMap d;
-        d[QStringLiteral("card")] = card;
-        if (vendor == QLatin1String("0x1002")) d[QStringLiteral("vendor")] = QStringLiteral("amd");
-        else if (vendor == QLatin1String("0x8086")) d[QStringLiteral("vendor")] = QStringLiteral("intel");
-        else if (vendor == QLatin1String("0x10de")) d[QStringLiteral("vendor")] = QStringLiteral("nvidia");
-        else continue;
-
-        d[QStringLiteral("pciSlot")] = slot;
-        d[QStringLiteral("name")] = lspciName(slot);
-        d[QStringLiteral("backend")] = QStringLiteral("sysfs");
-        d[QStringLiteral("utilization")] = -1.0;
-        d[QStringLiteral("memUtilization")] = -1.0;
-        d[QStringLiteral("temperature")] = -1.0;
-        d[QStringLiteral("powerWatts")] = -1.0;
-        d[QStringLiteral("powerMinLimit")] = -1.0;
-        d[QStringLiteral("powerMaxLimit")] = -1.0;
-
-        if (d[QStringLiteral("vendor")] == QLatin1String("amd")) {
-            d[QStringLiteral("backend")] = QStringLiteral("amdgpu sysfs");
-            if (const auto b = sysfs::readNumber(devPath + QStringLiteral("/gpu_busy_percent"))) d[QStringLiteral("utilization")] = *b;
-            if (const auto v = sysfs::readNumber(devPath + QStringLiteral("/mem_info_vram_used"))) d[QStringLiteral("vramUsed")] = *v;
-            if (const auto v = sysfs::readNumber(devPath + QStringLiteral("/mem_info_vram_total"))) d[QStringLiteral("vramTotal")] = *v;
-            if (const auto drv = sysfs::readNumber(QStringLiteral("/sys/module/amdgpu/version"))) d[QStringLiteral("driver")] = QStringLiteral("amdgpu");
-            // hwmon side: temps, clocks, power, fans
-            const QString hwmonLink = sysfs::read(devPath + QStringLiteral("/hwmon")); // dir name via entryList below
-            Q_UNUSED(hwmonLink)
-            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
-            for (const auto &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                if (sysfs::readText(hmDir.filePath(h) + QStringLiteral("/name")) != QLatin1String("amdgpu")) continue;
-                const QString base = hmDir.filePath(h);
-                for (const auto &f : QDir(base).entryList({QStringLiteral("temp*_input")}, QDir::Files)) {
-                    const auto t = sysfs::readNumber(base + QLatin1Char('/') + f);
-                    if (t) { d[QStringLiteral("temperature")] = std::max(d[QStringLiteral("temperature")].toDouble(), *t / 1000.0); break; }
-                }
-                for (const auto &f : QDir(base).entryList({QStringLiteral("freq1_input"), QStringLiteral("freq2_input")}, QDir::Files)) {
-                    const auto c = sysfs::readNumber(base + QLatin1Char('/') + f);
-                    if (c && f.startsWith(QLatin1String("freq1"))) d[QStringLiteral("gpuClock")] = *c;
-                    if (c && f.startsWith(QLatin1String("freq2"))) d[QStringLiteral("memClock")] = *c;
-                }
-                if (const auto p = sysfs::readNumber(base + QStringLiteral("/power1_average"))) d[QStringLiteral("powerWatts")] = *p / 1000.0;
-            }
-        } else if (d[QStringLiteral("vendor")] == QLatin1String("intel")) {
-            d[QStringLiteral("backend")] = QStringLiteral("i915/xe sysfs");
-            for (const QString &p : {devPath + QStringLiteral("/gt/gt0/gt_cur_freq_mhz"),
-                                     devPath + QStringLiteral("/gt_cur_freq_mhz")})
-                if (const auto f = sysfs::readNumber(p)) { d[QStringLiteral("gpuClock")] = *f; break; }
-            for (const QString &p : {devPath + QStringLiteral("/gt/gt0/gt_max_freq_mhz"),
-                                     devPath + QStringLiteral("/gt_max_freq_mhz")})
-                if (const auto f = sysfs::readNumber(p)) { d[QStringLiteral("maxClock")] = *f; break; }
-            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
-            for (const auto &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                const auto t = sysfs::readNumber(hmDir.filePath(h) + QStringLiteral("/temp1_input"));
-                if (t) { d[QStringLiteral("temperature")] = *t / 1000.0; break; }
-            }
-        } else if (d[QStringLiteral("vendor")] == QLatin1String("nvidia")) {
-            if (!nvidiaDriver.isEmpty()) d[QStringLiteral("driver")] = nvidiaDriver;
-            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
-            for (const auto &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                const auto t = sysfs::readNumber(hmDir.filePath(h) + QStringLiteral("/temp1_input"));
-                if (t) { d[QStringLiteral("temperature")] = *t / 1000.0; break; }
-            }
-        }
-
-        // NVML already enumerated NVIDIA GPUs with richer data — no sysfs duplicates.
-        if (nvmlHandled && d.value(QStringLiteral("vendor")).toString() == QLatin1String("nvidia"))
-            continue;
-        devices.append(d);
-    }
 }
 
 void GpuCollector::recomputeLimitFlags() {

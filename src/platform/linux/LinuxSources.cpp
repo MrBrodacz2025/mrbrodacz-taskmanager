@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QVariant>
 
@@ -501,6 +502,120 @@ std::optional<int> LinuxSystemSource::runningProcesses() {
     for (const QString &e : proc.entryList(QDir::Dirs))
         if (!e.isEmpty() && e.front().isDigit()) ++n;
     return n;
+}
+
+QStringList LinuxGpuSource::nvmlCandidates() {
+    // The soname first so it resolves through the loader, then the two paths a driver
+    // installed outside the search path ends up at: Fedora's and Debian's.
+    return {QStringLiteral("libnvidia-ml.so.1"),
+            QStringLiteral("/usr/lib64/nvidia/libnvidia-ml.so.1"),
+            QStringLiteral("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1")};
+}
+
+std::optional<QString> LinuxGpuSource::nvidiaDriverVersion() {
+    // /proc/driver/nvidia is written by the kernel module itself, so it answers even when
+    // the userspace NVML does not match the loaded driver. The version is taken as the
+    // first dotted token because the sentence around it differs between the proprietary
+    // ("Kernel Module 580.196.07") and the open ("Open Kernel Module for x86_64 580.196.07")
+    // flavour of the same driver.
+    static const QRegularExpression re(QStringLiteral("(\\d{3,4}\\.\\d+\\.\\d+)"));
+    const QString info = sysfs::readText(QStringLiteral("/proc/driver/nvidia/version"));
+    const auto m = re.match(info);
+    if (!m.hasMatch()) return std::nullopt;
+    return m.captured(1);
+}
+
+QString LinuxGpuSource::slotName(const QString &slot) {
+    if (slotNames_.contains(slot)) return slotNames_.value(slot);
+    QString out;
+    QProcess p;
+    p.start(QStringLiteral("lspci"), {QStringLiteral("-s"), slot});
+    if (p.waitForFinished(1500)) {
+        const QString line = QString::fromUtf8(p.readAllStandardOutput());
+        // The address is the only text before the first ": ", and lspci prints it with or
+        // without the PCI domain depending on how it was asked, so the separator is matched
+        // instead of the slot.
+        const int colon = line.indexOf(QLatin1String(": "));
+        if (colon > 0) out = line.mid(colon + 2).trimmed();
+    }
+    slotNames_.insert(slot, out);
+    return out;
+}
+
+QVector<GpuCard> LinuxGpuSource::probeCards() {
+    QVector<GpuCard> out;
+    const QDir drm(QStringLiteral("/sys/class/drm"));
+    for (const QString &card : drm.entryList({QStringLiteral("card[0-9]")}, QDir::Dirs)) {
+        const QString devPath = drm.filePath(card) + QStringLiteral("/device");
+        const QString vendor = sysfs::readText(devPath + QStringLiteral("/vendor"));
+        const QString slotBase = QFileInfo(devPath).symLinkTarget().isEmpty()
+            ? QFileInfo(devPath + QStringLiteral("/..")).fileName()
+            : QFileInfo(devPath).symLinkTarget();
+        QString slot = QFileInfo(slotBase).fileName();
+        if (slot.startsWith(QStringLiteral("../"))) slot = slot.mid(3);
+
+        GpuCard c;
+        // The kernel gives a PCI vendor id; the UI groups and picks a primary by name.
+        if (vendor == QLatin1String("0x1002")) c.vendor = QStringLiteral("amd");
+        else if (vendor == QLatin1String("0x8086")) c.vendor = QStringLiteral("intel");
+        else if (vendor == QLatin1String("0x10de")) c.vendor = QStringLiteral("nvidia");
+        else continue;
+
+        c.card = card;
+        c.pciSlot = slot;
+        c.name = slotName(slot);
+        c.backend = QStringLiteral("sysfs");
+
+        if (c.vendor == QLatin1String("amd")) {
+            c.backend = QStringLiteral("amdgpu sysfs");
+            if (const auto b = sysfs::readNumber(devPath + QStringLiteral("/gpu_busy_percent"))) c.utilization = *b;
+            if (const auto v = sysfs::readNumber(devPath + QStringLiteral("/mem_info_vram_used"))) c.vramUsed = *v;
+            if (const auto v = sysfs::readNumber(devPath + QStringLiteral("/mem_info_vram_total"))) c.vramTotal = *v;
+            // The version node only exists if the driver bound, which is the test.
+            if (sysfs::readNumber(QStringLiteral("/sys/module/amdgpu/version"))) c.driver = QStringLiteral("amdgpu");
+            // hwmon side: temps, clocks, power
+            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
+            for (const QString &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                if (sysfs::readText(hmDir.filePath(h) + QStringLiteral("/name")) != QLatin1String("amdgpu")) continue;
+                const QString base = hmDir.filePath(h);
+                for (const QString &f : QDir(base).entryList({QStringLiteral("temp*_input")}, QDir::Files)) {
+                    const auto t = sysfs::readNumber(base + QLatin1Char('/') + f);
+                    // The first readable channel wins: on amdgpu that is edge, and the
+                    // ones after it are hotspot and memory, which the page labels apart.
+                    if (t) { c.temperatureC = *t / 1000.0; break; }
+                }
+                for (const QString &f : QDir(base).entryList({QStringLiteral("freq1_input"), QStringLiteral("freq2_input")}, QDir::Files)) {
+                    const auto clk = sysfs::readNumber(base + QLatin1Char('/') + f);
+                    if (clk && f.startsWith(QLatin1String("freq1"))) c.gpuClock = *clk;
+                    if (clk && f.startsWith(QLatin1String("freq2"))) c.memClock = *clk;
+                }
+                if (const auto p = sysfs::readNumber(base + QStringLiteral("/power1_average"))) c.powerWatts = *p / 1000.0;
+            }
+        } else if (c.vendor == QLatin1String("intel")) {
+            c.backend = QStringLiteral("i915/xe sysfs");
+            for (const QString &p : {devPath + QStringLiteral("/gt/gt0/gt_cur_freq_mhz"),
+                                     devPath + QStringLiteral("/gt_cur_freq_mhz")})
+                if (const auto f = sysfs::readNumber(p)) { c.gpuClock = *f; break; }
+            for (const QString &p : {devPath + QStringLiteral("/gt/gt0/gt_max_freq_mhz"),
+                                     devPath + QStringLiteral("/gt_max_freq_mhz")})
+                if (const auto f = sysfs::readNumber(p)) { c.maxClock = *f; break; }
+            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
+            for (const QString &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const auto t = sysfs::readNumber(hmDir.filePath(h) + QStringLiteral("/temp1_input"));
+                if (t) { c.temperatureC = *t / 1000.0; break; }
+            }
+        } else if (c.vendor == QLatin1String("nvidia")) {
+            if (const auto drv = nvidiaDriverVersion()) c.driver = *drv;
+            const QDir hmDir(devPath + QStringLiteral("/hwmon"));
+            for (const QString &h : hmDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const auto t = sysfs::readNumber(hmDir.filePath(h) + QStringLiteral("/temp1_input"));
+                if (t) { c.temperatureC = *t / 1000.0; break; }
+            }
+        }
+
+        out.append(c);
+    }
+    return out;
 }
 
 } // namespace platform
