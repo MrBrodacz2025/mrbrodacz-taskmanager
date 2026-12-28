@@ -1,0 +1,67 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: MrBrodacz Task Manager
+Upstream-Contact: MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+Source: https://github.com/MrBrodacz2025/mrbrodacz-taskmanager
+ .
+ Release tarballs are made with
+   git archive --prefix=mrbrodacz-taskmanager-<version>/ <tag> | xz -T0
+ which yields the same top-level layout as GitHub's own tag archive
+   https://github.com/MrBrodacz2025/mrbrodacz-taskmanager/archive/refs/tags/<tag>.tar.gz
+ so uscan(1) and CI produce interchangeable orig tarballs.
+Comment:
+ No third-party code is vendored: Qt 6, KF6 Kirigami and the KDE frameworks are
+ linked dynamically, so only files written by upstream appear below. The tree
+ carries no per-file copyright headers; the notice in the upstream COPYING file
+ ("Copyright (C) 2026 Dawid / \"Mr Brodacz\"") names the same person as
+ Upstream-Contact. GPL-3+ is the DEP-5 short name for the SPDX identifier
+ GPL-3.0-or-later used by the upstream LICENSE, COPYING and RPM spec.
+
+Files: *
+Copyright: 2026 MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+License: GPL-3+
+
+# packaging/debian is Debian-specific glue, kept under packaging/ next to the
+# RPM spec and the Flatpak manifest; see README.md for how CI stages it into a
+# top-level debian/ directory.
+Files: packaging/debian/*
+Copyright: 2026 MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+License: GPL-3+
+
+Files: packaging/rpm/* packaging/flatpak/* packaging/com.mrbrodacz.TaskManager.desktop
+Copyright: 2026 MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+License: GPL-3+
+Comment:
+ The .desktop file is installed by the upstream CMake rules as
+ /usr/share/applications/com.mrbrodacz.TaskManager.desktop.
+
+# Drawn by upstream (not taken from an icon theme); installed by the upstream
+# CMake rules as /usr/share/icons/hicolor/scalable/apps/com.mrbrodacz.TaskManager.svg
+# and embedded in the binary as a Qt resource for the About/window icon.
+Files: resources/icons/app.svg
+Copyright: 2026 MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+License: GPL-3+
+
+# Polish catalogue (lupdate output) plus its compiled .qm form. The strings are
+# extracted from the sources covered by "Files: *", so it inherits GPL-3+.
+Files: i18n/*
+Copyright: 2026 MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+License: GPL-3+
+
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+Comment:
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in "/usr/share/common-licenses/GPL-3". The verbatim
+ license text also ships in the source tarball as LICENSE, with a short notice
+ in COPYING.

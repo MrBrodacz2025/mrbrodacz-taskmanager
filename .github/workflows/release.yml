@@ -1,0 +1,325 @@
+name: release
+
+# Tag a version (vX.Y.Z) and this builds the RPM, the DEB and the AppImage, then
+# publishes them as a GitHub Release. Each artifact is run before upload: the
+# packaged binary is started headless with every page instantiated, so a release
+# can never ship a package that fails to load its own UI.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build artifacts but do not create a release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Read version from CMakeLists.txt
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          VERSION="$(sed -n 's/^project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "v$VERSION" != "$TAG" ]; then
+            echo "Tag $TAG does not match CMakeLists.txt version $VERSION" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building $VERSION"
+
+  rpm:
+    name: RPM (Fedora)
+    needs: version
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+      options: --user root
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Install toolchain
+        run: |
+          dnf -y install git tar which rpm-build gcc-c++ cmake ninja-build \
+            extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel \
+            qt6-qttools-devel kf6-kirigami-devel kf6-kirigami desktop-file-utils
+          dnf clean all
+
+      - uses: actions/checkout@v4
+
+      - name: Build RPM and SRPM
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          TOP="$PWD/rpmbuild"
+          mkdir -p "$TOP"/{BUILD,BUILDROOT,RPMS,SRPMS,SOURCES,SPECS}
+          git archive --prefix="mrbrodacz-taskmanager-$VERSION/" \
+            -o "$TOP/SOURCES/mrbrodacz-taskmanager-$VERSION.tar.xz" HEAD
+          cp packaging/rpm/mrbrodacz-taskmanager.spec "$TOP/SPECS/"
+          rpmbuild -ba --define "_topdir $TOP" "$TOP/SPECS/mrbrodacz-taskmanager.spec"
+          mkdir -p out
+          cp "$TOP"/RPMS/x86_64/mrbrodacz-taskmanager-*.rpm out/
+          cp "$TOP"/RPMS/x86_64/mrbrodacz-taskmanager-*.src.rpm out/ 2>/dev/null || \
+            cp "$TOP"/SRPMS/*.src.rpm out/
+          cp "$TOP"/SOURCES/mrbrodacz-taskmanager-$VERSION.tar.xz out/
+
+      - name: Verify the packaged binary runs
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          dnf -y install "out/mrbrodacz-taskmanager-$VERSION-"*".x86_64.rpm"
+          HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+            MTM_SMOKE_PAGES=1 MTM_SHOT=/tmp/rpm.png MTM_SHOT_PAGE=2 \
+            MTM_SHOT_DELAY=6000 timeout -k 5 90 mrbrodacz-taskmanager | tee smoke.log
+          grep -q "MTM_SHOT /tmp/rpm.png -> saved" smoke.log
+          ! grep -qiE "is not defined|Error:|was not found" smoke.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: out/
+          retention-days: 7
+
+  deb:
+    name: DEB (Debian)
+    needs: version
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates git tar xz-utils dpkg-dev build-essential cmake \
+            ninja-build extra-cmake-modules pkg-config
+          apt-get install -y -qq --no-install-recommends \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools \
+            libkirigami-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Build .deb
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          NAME="mrbrodacz-taskmanager-$VERSION"
+          mkdir -p ../deb
+          cp -a "$GITHUB_WORKSPACE" "../deb/$NAME"
+          rm -rf "../deb/$NAME/debian"
+          cp -a packaging/debian "../deb/$NAME/debian"
+          chmod +x "../deb/$NAME/debian/rules"
+          ( cd ../deb && tar -cJf "${NAME}_$VERSION.orig.tar.xz" "$NAME" )
+          dpkg-checkbuilddeps "../deb/$NAME/debian/control"
+          ( cd "../deb/$NAME" && dpkg-buildpackage -us -uc -b )
+          mkdir -p out
+          cp ../deb/mrbrodacz-taskmanager_*-1_*.deb out/
+          ls -la out/
+
+      - name: Install from the archive and run it
+        # apt resolves the Depends list from the real archive, which proves the
+        # dependency names in packaging/debian/control are the ones that exist.
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          apt-get install -y -qq --no-install-recommends \
+            "out/mrbrodacz-taskmanager_${VERSION}-1_$(dpkg --print-architecture).deb"
+          HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+            MTM_SMOKE_PAGES=1 MTM_SHOT=/tmp/deb.png MTM_SHOT_PAGE=2 \
+            MTM_SHOT_DELAY=6000 timeout -k 5 90 mrbrodacz-taskmanager | tee smoke.log
+          grep -q "MTM_SHOT /tmp/deb.png -> saved" smoke.log
+          ! grep -qiE "is not defined|Error:|was not found" smoke.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: out/
+          retention-days: 7
+
+  appimage:
+    name: AppImage (any distribution)
+    needs: version
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      QT_QPA_PLATFORM: offscreen
+      ARCH: x86_64
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl git tar file build-essential cmake ninja-build \
+            extra-cmake-modules pkg-config desktop-file-utils \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools \
+            libkirigami-dev
+          apt-get install -y -qq --no-install-recommends \
+            qt6-qpa-plugins libqt6sql6-sqlite libkirigami6 \
+            libegl1 libgl1 libopengl0 libglx-mesa0 libxkbcommon0 \
+            libxkbcommon-x11-0 fontconfig libfreetype6 libdbus-1-3 \
+            qml6-module-org-kde-kirigami qml6-module-qtquick \
+            qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-qtquick-effects \
+            qml6-module-qtqml-workerscript hicolor-icon-theme
+
+      - uses: actions/checkout@v4
+
+      - name: Build and bundle
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build build -j"$(nproc)"
+          DESTDIR="$PWD/AppDir" cmake --install build
+          # QML imports are resolved at runtime, so ldd cannot see them; copy the
+          # import trees the app loads by hand before bundling the libraries.
+          QMLDIR="$(qmake6 -query QT_INSTALL_QML)"
+          DEST="$PWD/AppDir/usr/qml"
+          mkdir -p "$DEST"
+          for m in QtQuick QtQml QtCore QtNetwork builtins.qmltypes org/kde/kirigami; do
+            mkdir -p "$(dirname "$DEST/$m")"
+            cp -a "$QMLDIR/$m" "$DEST/$m" 2>/dev/null || echo "no QML module: $m"
+          done
+          curl -fsSL -o linuxdeploy.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o linuxdeploy-plugin-qt.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          # The graphics stack and X11 come from the host: bundling a driver-side ABI
+          # is how an AppImage breaks on someone else's GPU.
+          ./linuxdeploy.AppImage \
+            --appdir="$PWD/AppDir" \
+            --desktop-file="$PWD/AppDir/usr/share/applications/com.mrbrodacz.TaskManager.desktop" \
+            --icon-file="$PWD/AppDir/usr/share/icons/hicolor/scalable/apps/com.mrbrodacz.TaskManager.svg" \
+            --exclude-library 'libEGL*' --exclude-library 'libGL*' \
+            --exclude-library 'libOpenGL*' --exclude-library 'libGLX*' \
+            --exclude-library 'libGLdispatch*' --exclude-library 'libX11*' \
+            --exclude-library 'libxcb*' --exclude-library 'libwayland-*' \
+            --plugin qt --output appimage
+          mkdir -p out
+          mv ./*.AppImage "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage"
+          ls -la out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-build
+          path: out/
+          retention-days: 7
+
+  # Separate job on a machine that has never seen Qt or KDE: the bundle must carry
+  # its own Qt and Kirigami. Purging in the build container would not prove this,
+  # because the libraries are already inside the AppDir.
+  appimage-verify:
+    name: AppImage runs without Qt installed
+    needs: [version, appimage]
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      QT_QPA_PLATFORM: offscreen
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: Install base graphics libraries only
+        # No qt6-*, no kf6-*, no qml6-module-* — this is the "random other
+        # distribution" case an AppImage exists to serve.
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            file libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig libfreetype6 \
+            libdbus-1-3 libxkbcommon0 ca-certificates
+          echo "Qt packages installed: $(dpkg -l | grep -c 'libqt6\|qml6-module' || true)"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage-build
+          path: out
+
+      - name: Run the bundle
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          chmod +x "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage"
+          HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+            MTM_SMOKE_PAGES=1 MTM_SHOT=/tmp/ai.png MTM_SHOT_PAGE=2 \
+            MTM_SHOT_DELAY=6000 timeout -k 5 120 \
+            "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage" 2>&1 | tee smoke.log
+          grep -q "MTM_SHOT /tmp/ai.png -> saved" smoke.log
+          ! grep -qiE "is not defined|Error:|was not found|module .* is not installed" smoke.log
+
+  release:
+    name: Publish GitHub Release
+    needs: [version, rpm, deb, appimage, appimage-verify]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          path: assets
+          merge-multiple: true
+
+      - name: Collect assets and checksums
+        run: |
+          mkdir -p files
+          mv assets/*.rpm assets/*.deb assets/*.AppImage assets/*.tar.xz files/ 2>/dev/null || true
+          ( cd files && sha256sum * > SHA256SUMS.txt )
+          ls -la files/
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          awk -v v="## [$VERSION]" '
+            index($0, v) { grab=1 }
+            grab && /^## \[/ && index($0, v) == 0 { exit }
+            grab { print }
+          ' CHANGELOG.md > release-notes.md
+          cat >> release-notes.md <<EOF
+
+          ### Which file should I download?
+
+          | Your system | File |
+          |---|---|
+          | Fedora, RHEL, openSUSE, Mageia | \`mrbrodacz-taskmanager-$VERSION-1.fc*.x86_64.rpm\` |
+          | Debian, Ubuntu, Linux Mint, Pop!_OS | \`mrbrodacz-taskmanager_${VERSION}-1_amd64.deb\` |
+          | Arch, Gentoo, NixOS, anything else | \`mrbrodacz-taskmanager-$VERSION-x86_64.AppImage\` |
+          | Build it yourself | \`mrbrodacz-taskmanager-$VERSION.tar.xz\` |
+
+          Every artifact here was executed before upload: the packaged binary is started
+          headless with all 21 pages instantiated. Verify integrity with
+          \`sha256sum -c SHA256SUMS.txt\`.
+
+          There is no Windows build yet — see the roadmap in README.md.
+          EOF
+          cat release-notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            --title "MrBrodacz Task Manager v$VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            files/*

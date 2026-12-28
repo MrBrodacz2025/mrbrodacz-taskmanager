@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# Debhelper rules for mrbrodacz-taskmanager.
+#
+# Shebang is /usr/bin/make, not "/usr/bin/env make -f": Linux passes the whole
+# remainder of a shebang line as ONE argument, so env receives "make -f" and the
+# build dies with `env: 'make -f': No such file or directory`.
+#
+# Kept deliberately thin: CMakeLists.txt already installs exactly the three
+# artifacts a package needs (binary, .desktop, SVG icon), so dh_auto_install is
+# authoritative and there is no debian/*.install file duplicating that list.
+# Because of that, debhelper's default dh_missing --fail-missing (compat 13)
+# turns any newly installed, unlisted file into a build error instead of a
+# silently unpackaged binary.
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+DPKG_EXPORT_BUILDFLAGS = 1
+include /usr/share/dpkg/default.mk
+
+# The app is a Qt6 QML/Kirigami GUI; the unit tests in tests/ are appless
+# QTest binaries, but Qt still probes for a platform plugin when the library is
+# loaded, so a headless runner needs offscreen (build containers have no X).
+export QT_QPA_PLATFORM = offscreen
+
+%:
+	dh $@
+
+# No override_dh_auto_configure: debhelper's cmake integration passes
+# -DCMAKE_BUILD_TYPE=None together with dpkg-buildflags (-O2, hardening), which
+# is the Debian-normal release build. Forcing CMAKE_BUILD_TYPE=Release would make
+# CMake append its own -O3 after the distro flags.
+
+execute_after_dh_auto_install:
+	desktop-file-validate debian/mrbrodacz-taskmanager/usr/share/applications/com.mrbrodacz.TaskManager.desktop

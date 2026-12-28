@@ -1,0 +1,6 @@
+# The orig tarball is generated from the release tag (CI: git archive, upload:
+# uscan), so the only Debian delta is this directory once it is staged as
+# debian/. Without this ignore, a local cmake build tree next to the sources
+# would be swept into the .diff.gz/.debian.tar.xz and dpkg-source would abort on
+# "unreferenced changes to upstream files".
+extend-diff-ignore = "^(build|build-[^/]+|dist|flatpak-build|flatpak-app|\.qt|\.vscode|\.idea)(/|$)"

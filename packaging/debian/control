@@ -1,0 +1,110 @@
+# Dependency names verified against the package archives on 2026-12-28.
+#
+# Kirigami 6 is NOT named like Fedora's KDE SIG packages here:
+#   Debian/Ubuntu                  Fedora (packaging/rpm/mrbrodacz-taskmanager.spec)
+#   -----------------------------  -----------------------------------------------
+#   libkirigami-dev                kf6-kirigami-devel
+#   libkirigami6                   kf6-kirigami
+#   qml6-module-org-kde-kirigami   kf6-kirigami (the org.kde.kirigami QML import)
+# There is no libkf6kirigami-dev, no libkf6kirigami6 and no kirigami6 binary
+# package in Debian or Ubuntu — those names come from KDE's own CMake target
+# (KF6Kirigami), not from the archive.
+#
+# Archive versions (all ≥ Qt 6.5, which CMakeLists.txt requires):
+#   Debian 13 "trixie"           Qt 6.8.2   Kirigami 6.13.0-2   debhelper 13.24.2  glibc 2.41
+#   Ubuntu 26.04 LTS "resolute"  Qt 6.10.2  Kirigami 6.24.0-0ubuntu1 (universe)
+#
+# WHY Ubuntu 24.04 "noble" is not a target: its archive ships Kirigami 5 only
+# (kirigami2-dev, libkf5kirigami2-5); packages.ubuntu.com/noble answers "No such
+# package" for both libkirigami6 and kirigami6, and ~kubuntu-ppa/backports has
+# no noble builds of the kirigami source at all (newest published: 6.24.x for
+# 25.10/26.04). Ubuntu 26.04 LTS is therefore the oldest Ubuntu target —
+# see README.md in this directory.
+#
+# Private Qt headers: Debian/Ubuntu keep them in the separate packages
+# qt6-base-private-dev / qt6-declarative-private-dev (Fedora: qt6-qtbase-private-devel),
+# NOT in qt6-base-dev. Nothing in src/ or tests/ includes <private/...>, so
+# neither is needed here; docs/BUILDING.md lists the Fedora package for manual
+# builds only.
+#
+# NOTE: comment lines inside a dependency list MUST start at column 0, otherwise
+# dpkg's control parser folds them into the value and dpkg-checkbuilddeps aborts
+# with "cannot parse Build-Depends field".
+
+Source: mrbrodacz-taskmanager
+Section: utils
+Priority: optional
+Maintainer: MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>
+Build-Depends:
+ build-essential,
+ cmake (>= 3.22~),
+ debhelper-compat (= 13),
+ desktop-file-utils,
+ extra-cmake-modules,
+ ninja-build,
+# Kirigami headers are not find_package()d by CMakeLists.txt (org.kde.kirigami is
+# a runtime QML import), but this pins the KF6 stack the app is written against
+# and is what a future find_package(Kirigami 6) would need.
+ libkirigami-dev,
+ qt6-base-dev,
+ qt6-declarative-dev,
+# Qt6LinguistToolsConfig.cmake ships in qt6-tools-dev, while the lrelease binary
+# it calls for i18n/*_pl.ts ships separately in qt6-l10n-tools; with only the
+# former CMake skips the .qm step silently (find_package uses QUIET).
+ qt6-tools-dev,
+ qt6-l10n-tools,
+Standards-Version: 4.7.4
+Rules-Requires-Root: no
+Homepage: https://github.com/MrBrodacz2025/mrbrodacz-taskmanager
+Vcs-Git: https://github.com/MrBrodacz2025/mrbrodacz-taskmanager.git
+Vcs-Browser: https://github.com/MrBrodacz2025/mrbrodacz-taskmanager
+
+Package: mrbrodacz-taskmanager
+Architecture: amd64 arm64
+Section: utils
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+# dpkg-shlibdeps cannot see QML imports, so the modules src/qml/*.qml needs at
+# startup are listed by hand: QtQuick, QtQuick.Controls (Basic style — see
+# QQuickStyle::setStyle in src/main.cpp), QtQuick.Layouts, QtQuick.Window and
+# Kirigami.
+ qml6-module-org-kde-kirigami,
+ qml6-module-qtquick,
+ qml6-module-qtquick-controls,
+ qml6-module-qtquick-layouts,
+ qml6-module-qtquick-window,
+# Platform plugins (xcb/wayland) live in qt6-qpa-plugins; without them the binary
+# dies with "could not find or load the Qt platform plugin".
+ qt6-qpa-plugins,
+# src/core/HistoryStore.cpp opens QSqlDatabase::addDatabase("QSQLITE"), and the
+# driver is a separate runtime package.
+ libqt6sql6-sqlite,
+ hicolor-icon-theme,
+Recommends:
+# Kirigami.Icon looks up freedesktop icon names (drive-harddisk, edit-find,
+# dialog-ok-symbolic, ...). Any desktop environment provides a theme; a headless
+# install does not, which only makes the icons fall back to blanks.
+ breeze-icon-theme | adwaita-icon-theme,
+Suggests:
+# Detected at runtime, never required: GPU telemetry via NVML, per-game FPS via
+# MangoHud logs, SMART data via smartctl (needs polkit for raw device access).
+# A missing tool shows "—" in the matching panel instead of failing.
+# libnvidia-ml1 is in non-free/restricted, so it cannot be more than a Suggests.
+ libnvidia-ml1,
+ mangohud,
+ smartmontools,
+Description: native Qt6/Kirigami task and system manager for Linux desktops
+ Native task and system monitor for KDE Plasma, Wayland and X11, written in
+ C++20 with Qt 6 Quick/QML and Kirigami. Every number comes from /proc, /sys,
+ NVML, D-Bus (systemd, logind, UDisks2) or journalctl; values that cannot be
+ read are shown as "—" instead of being invented.
+ .
+ Includes a dashboard, a process explorer (kill, nice, CPU affinity), live
+ performance charts with a configurable history window, XDG and systemd
+ autostart editing, a systemd unit manager, hardware sensors and DMI info,
+ user sessions, a journald viewer, a gaming monitor (Steam/Proton/Wine/Lutris)
+ and a SQLite-backed metric history.
+ .
+ Linux only: the data layer reads /proc and /sys and talks to systemd/logind
+ over D-Bus, so there is no Windows or macOS build.

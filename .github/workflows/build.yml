@@ -1,0 +1,119 @@
+name: build
+
+# Pull-request / main-branch gate: compile, run the QTest parser + history-store
+# suites and validate the desktop entry on the two Linux families that actually
+# ship Kirigami 6 in their default archive.
+#
+# Images picked from the archive checks recorded in packaging/debian/control:
+#   fedora:latest    — kf6-kirigami-devel (Fedora naming)
+#   debian:trixie    — libkirigami-dev, qml6-module-org-kde-kirigami (Qt 6.8.2)
+#   ubuntu:26.04     — same names as Debian, Kirigami 6.24.0 from universe
+# Ubuntu 24.04 is deliberately absent: its archive has Kirigami 5 only, so a job
+# there could only ever fail. Packaging artefacts live in release.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fedora:
+    name: Fedora (latest) · build + tests
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+      # The base image runs as root already; this keeps actions/checkout working.
+      options: --user root
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Install toolchain
+        # git/tar are not in the base image and actions/checkout needs them.
+        # kf6-kirigami-devel mirrors packaging/rpm/mrbrodacz-taskmanager.spec:
+        # CMake does not find_package(Kirigami), so this pins the KF6 stack and
+        # the runtime QML module that the tests never load.
+        run: |
+          dnf -y install git tar which gcc-c++ cmake ninja-build \
+            extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel \
+            qt6-qttools-devel kf6-kirigami-devel kf6-kirigami desktop-file-utils
+          dnf clean all
+          qmake6 -query QT_VERSION
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Install and validate desktop file
+        run: |
+          cmake --install build --prefix /usr --destdir "$PWD/root"
+          desktop-file-validate \
+            root/usr/share/applications/com.mrbrodacz.TaskManager.desktop
+          test -x root/usr/bin/mrbrodacz-taskmanager
+          test -f root/usr/share/icons/hicolor/scalable/apps/com.mrbrodacz.TaskManager.svg
+
+  deb-family:
+    name: ${{ matrix.image }} · deb build + tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:trixie, ubuntu:26.04]
+    container:
+      image: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # Qt probes for a QPA plugin even in appless QTest binaries.
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates git tar xz-utils dpkg-dev devscripts equivs \
+            build-essential cmake ninja-build extra-cmake-modules pkg-config
+          qmake6 -query QT_VERSION
+
+      - uses: actions/checkout@v4
+
+      # Building through dpkg-buildpackage instead of bare cmake checks the
+      # Debian dependency names, rules file, desktop-file-validate hook and
+      # dh_missing contract on every push, so packaging/debian cannot rot.
+      # The .orig tarball is the same layout release.yml produces.
+      - name: Install declared Build-Depends
+        run: |
+          sed -n '/^Build-Depends:/,/^[A-Za-z-]*:/p' packaging/debian/control \
+            | grep -v '^[A-Za-z-]*:' | grep -v '^[[:space:]]*#' | tr ',' '\n' \
+            | sed 's/(.*)//; s/^[[:space:]]*//; s/[[:space:]]*$//' \
+            | grep -v '^$' | sort -u > /tmp/bd.txt
+          cat /tmp/bd.txt
+          xargs -a /tmp/bd.txt apt-get install -y -qq --no-install-recommends
+
+      - name: Build .deb with dpkg-buildpackage
+        run: |
+          VERSION="$(sed -n 's/^project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
+          NAME="mrbrodacz-taskmanager-${VERSION}"
+          mkdir -p ../deb && pwd
+          cp -a "$GITHUB_WORKSPACE" "../deb/$NAME"
+          ( cd "../deb/$NAME" && rm -rf debian && cp -a packaging/debian debian \
+              && chmod +x debian/rules )
+          ( cd ../deb && tar -cJf "mrbrodacz-taskmanager_${VERSION}.orig.tar.xz" \
+              --exclude="$NAME/debian" "$NAME" )
+          dpkg-checkbuilddeps "../deb/$NAME/debian/control"
+          ( cd "../deb/$NAME" && dpkg-buildpackage -us -uc -b )
+          ls -la ../deb/
+          dpkg-deb -I "../deb/mrbrodacz-taskmanager_${VERSION}-1_$(dpkg --print-architecture).deb"

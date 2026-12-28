@@ -1,0 +1,18 @@
+# uscan(1) recipe for mrbrodacz-taskmanager.
+#
+# GitHub serves unsigned tag archives, so there is nothing to verify: pgpmode=none
+# states that honestly instead of letting uscan silently skip a signature check.
+# If the project ever ships .asc files next to the release assets, replace it with
+#   opts=mode=archive,pgpmode=default,signatureurl=...
+# and add the upstream signing key to debian/upstream/signing-key.asc.
+#
+# version=4 (not 5) because Ubuntu 24.04's devscripts predates the version 5
+# syntax; trixie/resolute parse it fine.
+#
+# filenamemangle rewrites GitHub's "v1.2.0.tar.gz" download name into the
+# Debian-mandated "mrbrodacz-taskmanager_1.2.0.orig.tar.gz". The archive's
+# top-level directory is already mrbrodacz-taskmanager-<version>/ (set by
+# git archive --prefix in .github/workflows/release.yml), so no repack is needed.
+version=4
+opts=filenamemangle=s/.+\/v?(\d[\d.]*)\.tar\.gz/mrbrodacz-taskmanager-$1\.tar\.gz/,pgpmode=none \
+  https://github.com/MrBrodacz2025/mrbrodacz-taskmanager/tags (?:.*/)?archive/refs/tags/v?(\d[\d.]*)\.tar\.gz

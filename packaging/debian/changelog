@@ -1,0 +1,24 @@
+mrbrodacz-taskmanager (1.1.0-1) unstable; urgency=medium
+
+  * New upstream release 1.1.0, first Debian/Ubuntu packaging.
+  * Grouped sidebar navigation with the shared UI kit (SectionPageShell,
+    DataTable, UnavailableNotice); chart work is skipped while a page is hidden.
+  * Metric history persisted to SQLite under ~/.local/share/MrBrodacz/
+    TaskManager (needs the QSQLITE driver at runtime).
+  * New sections: power profiles, security overview, apps & packages; expanded
+    gaming, hardware and journal pages.
+  * Debian: dependency names follow the Debian/Ubuntu KF6 naming
+    (libkirigami-dev, libkirigami6, qml6-module-org-kde-kirigami) instead of
+    Fedora's kf6-kirigami-devel; QML imports are listed in Depends because
+    dpkg-shlibdeps cannot see them.
+
+ -- MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>  Mon, 28 Dec 2026 12:00:00 +0100
+
+mrbrodacz-taskmanager (1.0.0-1) unstable; urgency=low
+
+  * Initial Debian packaging of upstream 1.0.0: dashboard, processes,
+    performance charts, autostart, services, hardware, users, journal, gaming
+    monitor and settings. Fedora RPM packaging predates this (see
+    packaging/rpm in the upstream tree).
+
+ -- MrBrodacz <215021251+MrBrodacz2025@users.noreply.github.com>  Sun, 27 Dec 2026 18:30:00 +0100
