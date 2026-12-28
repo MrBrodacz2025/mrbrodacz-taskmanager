@@ -160,8 +160,11 @@ jobs:
         # dependency names in packaging/debian/control are the ones that exist.
         run: |
           VERSION="${{ needs.version.outputs.version }}"
+          # The leading ./ is required: apt only reads an argument as a .deb path when
+          # it starts with ./, ../, / or ~, so "out/foo.deb" was looked up as a package
+          # named "out".
           apt-get install -y -qq --no-install-recommends \
-            "out/mrbrodacz-taskmanager_${VERSION}-1_$(dpkg --print-architecture).deb"
+            "./out/mrbrodacz-taskmanager_${VERSION}-1_$(dpkg --print-architecture).deb"
           HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
             MTM_SMOKE_PAGES=1 MTM_SHOT=/tmp/deb.png MTM_SHOT_PAGE=2 \
             MTM_SHOT_DELAY=6000 timeout -k 5 90 mrbrodacz-taskmanager 2>&1 | tee smoke.log
@@ -284,12 +287,18 @@ jobs:
         # user's display server; the bundle carries no offscreen plugin.
         # libxcb-cursor0 is not optional: Qt 6's xcb plugin exits without it. xauth is
         # not a recommends of xvfb, and xvfb-run fails outright when it is missing.
+        # libharfbuzz0b belongs here for the same reason as fontconfig and libfreetype6,
+        # which this list already installed: linuxdeploy treats the whole font stack as a
+        # host library and leaves it out of the bundle, and every desktop distribution
+        # ships it because Qt and GTK both need it to draw any text at all. libcom-err2 is
+        # the other half of the same finding — the bundled Kerberos/GSSAPI chain needs it —
+        # and both were the only two entries `ldd` reported unresolved against this list.
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             file xvfb xauth libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig \
-            libfreetype6 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
-            libxcb1 libxcb-cursor0 ca-certificates
+            libfreetype6 libharfbuzz0b libcom-err2 libdbus-1-3 libxkbcommon0 \
+            libxkbcommon-x11-0 libxcb1 libxcb-cursor0 ca-certificates
           echo "Qt packages installed: $(dpkg -l | grep -c 'libqt6\|qml6-module' || true)"
 
       - uses: actions/download-artifact@v4
