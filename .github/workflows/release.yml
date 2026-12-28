@@ -324,13 +324,27 @@ jobs:
           EOF
           cat release-notes.md
 
-      - name: Create the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "v$VERSION" \
-            --title "MrBrodacz Task Manager v$VERSION" \
-            --notes-file release-notes.md \
-            --verify-tag \
-            files/*
+          TAG="v$VERSION"
+          # Idempotent on purpose: the release may already exist because v1.1.0 was
+          # published from a locally built tree. Re-run then refreshes the assets
+          # instead of failing on "release already exists".
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "MrBrodacz Task Manager $VERSION" \
+              --notes-file release-notes.md
+            gh release upload "$TAG" files/* --clobber
+          else
+            gh release create "$TAG" \
+              --title "MrBrodacz Task Manager $VERSION" \
+              --notes-file release-notes.md \
+              --verify-tag \
+              files/*
+          fi
+          gh release view "$TAG" \
+            --json tagName,assets \
+            -q '.tagName + " -> " + (.assets | length | tostring) + " assets"'
