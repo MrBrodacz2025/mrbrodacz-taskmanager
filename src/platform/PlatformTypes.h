@@ -8,6 +8,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QtGlobal>
 #include <QVector>
 
@@ -74,6 +75,29 @@ struct CompressedSwap {
     bool present = false;
     quint64 totalBytes = 0;
     quint64 usedBytes = 0;
+};
+
+// One instant of block-device I/O. `readSectors`/`writeSectors` are in the OS's own
+// sector unit (512 bytes on Linux) and `msBusy` is cumulative, so a collector turns
+// them into rates by differencing against its own previous sample.
+struct DiskCounters {
+    QString name;
+    quint64 readSectors = 0;
+    quint64 writeSectors = 0;
+    quint64 msBusy = 0;
+};
+
+// What a drive is, as opposed to how busy it is. `typeName` is the bus name the UI
+// prints, `tempC` stays nullopt on a disk whose sensor is not exposed, and `mounts`
+// is empty for a drive that holds nothing the system has mounted.
+struct DiskIdentity {
+    QString name;
+    QString model;
+    QString typeName;
+    bool rotational = false;
+    quint64 sizeBytes = 0;
+    QStringList mounts;
+    std::optional<double> tempC;
 };
 
 } // namespace platform

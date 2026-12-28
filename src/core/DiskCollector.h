@@ -1,9 +1,14 @@
 #pragma once
 
 #include "Series.h"
+#include "platform/PlatformTypes.h"
 #include <QElapsedTimer>
 #include <QObject>
 #include <QVariant>
+
+namespace platform {
+class IDiskSource;
+}
 
 class DiskCollector : public QObject {
     Q_OBJECT
@@ -17,7 +22,9 @@ class DiskCollector : public QObject {
     Q_PROPERTY(QVariantMap deviceHistory READ deviceHistory NOTIFY historyChanged)
 
 public:
-    explicit DiskCollector(QObject *parent = nullptr) : QObject(parent) { timer_.start(); }
+    // Owned by platform::Platform; null on an operating system without a backend.
+    explicit DiskCollector(platform::IDiskSource *source, QObject *parent = nullptr)
+        : QObject(parent), source_(source) { timer_.start(); }
 
 public slots:
     void refresh();
@@ -49,7 +56,7 @@ private:
 
     struct Prev { quint64 rSec, wSec, msBusy; };
     QHash<QString, Prev> prev_;
-    QHash<QString, QVariantMap> meta_;
+    platform::IDiskSource *source_;
     QElapsedTimer timer_;
     double readRate_ = 0, writeRate_ = 0, busyPct_ = 0;
     QVariantList devices_;

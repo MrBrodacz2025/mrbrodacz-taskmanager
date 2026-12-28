@@ -13,6 +13,7 @@ Platform::Platform() {
     osId_ = QStringLiteral("linux");
     cpu_ = std::make_unique<LinuxCpuSource>();
     memory_ = std::make_unique<LinuxMemorySource>();
+    disk_ = std::make_unique<LinuxDiskSource>();
 #else
     // No backend for this operating system. The collectors keep their unavailable
     // state, so the application still starts and says so on screen.
@@ -31,6 +32,7 @@ bool Platform::has(Capability capability) const {
     switch (capability) {
     case CpuTelemetry: return cpu_ != nullptr;
     case MemoryTelemetry: return memory_ != nullptr;
+    case DiskTelemetry: return disk_ != nullptr;
     }
     return false;
 }

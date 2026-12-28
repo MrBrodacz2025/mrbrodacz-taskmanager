@@ -6,6 +6,8 @@
 
 #include "platform/TelemetrySources.h"
 
+#include <QHash>
+
 namespace platform {
 
 class LinuxCpuSource : public ICpuSource {
@@ -24,6 +26,20 @@ class LinuxMemorySource : public IMemorySource {
 public:
     bool readCounters(MemoryCounters &out) override;
     CompressedSwap readCompressedSwap() override;
+};
+
+class LinuxDiskSource : public IDiskSource {
+public:
+    QVector<DiskCounters> readCounters() override;
+    DiskIdentity identity(const QString &name) override;
+    std::optional<quint64> usedBytesFor(const QString &mountPoint) override;
+
+private:
+    DiskIdentity readIdentity(const QString &name);
+
+    // Mirrors the collector's old meta_ cache: a drive's model, size and mount list
+    // are read the first time it appears and never again.
+    QHash<QString, DiskIdentity> identities_;
 };
 
 } // namespace platform

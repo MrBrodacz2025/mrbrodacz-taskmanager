@@ -5,6 +5,9 @@
 
 #include <QDir>
 #include <QHash>
+#include <QSet>
+
+#include <sys/statvfs.h>
 
 namespace platform {
 
@@ -141,6 +144,79 @@ CompressedSwap LinuxMemorySource::readCompressedSwap() {
         sysfs::readText(QStringLiteral("/sys/block/zram0/mm_stat")).simplified().split(QLatin1Char(' '));
     if (columns.size() >= 4) swap.usedBytes = columns.at(3).toULongLong();
     return swap;
+}
+
+QVector<DiskCounters> LinuxDiskSource::readCounters() {
+    const QByteArray data = sysfs::read(QStringLiteral("/proc/diskstats"));
+    if (data.isEmpty()) return {};
+
+    // Whole devices only: /proc/diskstats also lists partitions, and summing both
+    // would count every byte twice.
+    const QDir sysBlock(QStringLiteral("/sys/block"));
+    QSet<QString> physical;
+    for (const QString &d : sysBlock.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        physical.insert(d);
+
+    QVector<DiskCounters> out;
+    for (const QByteArray &raw : data.split('\n')) {
+        const auto d = parsers::parseDiskstatsLine(QByteArrayView(raw));
+        if (!d || !physical.contains(d->name)) continue;
+        DiskCounters c;
+        c.name = d->name;
+        c.readSectors = d->io.readSectors;
+        c.writeSectors = d->io.writeSectors;
+        c.msBusy = d->io.msBusy;
+        out.append(c);
+    }
+    return out;
+}
+
+DiskIdentity LinuxDiskSource::identity(const QString &name) {
+    if (auto cached = identities_.find(name); cached != identities_.end()) return cached.value();
+    const DiskIdentity fresh = readIdentity(name);
+    identities_.insert(name, fresh);
+    return fresh;
+}
+
+DiskIdentity LinuxDiskSource::readIdentity(const QString &name) {
+    const QDir sysBlock(QStringLiteral("/sys/block"));
+    const QString device = sysBlock.filePath(name);
+
+    DiskIdentity id;
+    id.name = name;
+    id.model = sysfs::readText(device + QStringLiteral("/device/model"));
+    // The kernel encodes the bus in the device name, which is the only hint there is
+    // without a privileged ATA passthrough.
+    if (name.startsWith(QStringLiteral("nvme"))) id.typeName = QStringLiteral("NVMe");
+    else if (name.startsWith(QStringLiteral("mmcblk"))) id.typeName = QStringLiteral("MMC");
+    else id.typeName = QStringLiteral("SATA");
+    id.rotational = sysfs::readText(device + QStringLiteral("/queue/rotational")) == QLatin1String("1");
+    id.sizeBytes = sysfs::readText(device + QStringLiteral("/size")).toULongLong() * 512;
+
+    for (const QString &line : sysfs::lines(sysfs::read(QStringLiteral("/proc/mounts")))) {
+        const auto fields = line.split(QLatin1Char(' '));
+        if (fields.size() >= 2 && fields.at(0).startsWith(QStringLiteral("/dev/") + name))
+            id.mounts.append(fields.at(1));
+    }
+
+    // Drive temperature via its hwmon node (NVMe; absent on most SATA disks).
+    const QDir hwmon(device + QStringLiteral("/hwmon"));
+    for (const QString &hm : hwmon.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool ok = false;
+        const int milli = sysfs::readText(hwmon.filePath(hm) + QStringLiteral("/temp1_input")).toInt(&ok);
+        if (ok && milli > 0 && milli < 200000) {
+            id.tempC = milli / 1000.0;
+            break;
+        }
+    }
+    return id;
+}
+
+std::optional<quint64> LinuxDiskSource::usedBytesFor(const QString &mountPoint) {
+    struct statvfs st {};
+    if (statvfs(mountPoint.toLocal8Bit().constData(), &st) != 0 || st.f_blocks == 0)
+        return std::nullopt;
+    return (st.f_blocks - st.f_bfree) * quint64(st.f_frsize);
 }
 
 } // namespace platform

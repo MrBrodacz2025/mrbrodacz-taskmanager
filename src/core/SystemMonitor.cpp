@@ -26,7 +26,7 @@ SystemMonitor::SystemMonitor(QObject *parent) : QObject(parent) {
     const platform::Platform &os = platform::Platform::get();
     cpu_ = new CpuCollector(os.cpu(), this);
     mem_ = new MemCollector(os.memory(), this);
-    disk_ = new DiskCollector(this);
+    disk_ = new DiskCollector(os.disk(), this);
     net_ = new NetCollector(this);
     sensors_ = new SensorsCollector(this);
     gpu_ = new GpuCollector(this);

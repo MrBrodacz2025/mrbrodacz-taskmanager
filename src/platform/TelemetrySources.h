@@ -37,4 +37,23 @@ public:
     virtual CompressedSwap readCompressedSwap() = 0;
 };
 
+class IDiskSource {
+public:
+    virtual ~IDiskSource() = default;
+
+    // Whole drives only. A backend that also returned partitions would make the
+    // collector count the same byte twice, once for the partition and once for the
+    // disk that holds it.
+    virtual QVector<DiskCounters> readCounters() = 0;
+
+    // Asked for every device on every tick, so the backend is the one that caches:
+    // the model string, the rotational flag and the temperature node are not cheap
+    // enough to re-walk at the refresh cadence.
+    virtual DiskIdentity identity(const QString &name) = 0;
+
+    // Bytes in use on the filesystem mounted there, nullopt when the path cannot be
+    // asked — which the UI renders as "size unknown", never as an empty disk.
+    virtual std::optional<quint64> usedBytesFor(const QString &mountPoint) = 0;
+};
+
 } // namespace platform
