@@ -295,7 +295,9 @@ Item {
                     required property string user
                     required property int count
                     required property double cpu
-                    required property int rss
+                    // bytes: "real" because a process over 2 GiB does not fit an int,
+                    // and the truncated value reaches the byte formatter as -1
+                    required property real rss
                     width: groupedView.width - 8
                     height: 48
                     radius: Theme.radiusSmall
@@ -379,7 +381,7 @@ Item {
                     required property string user
                     required property double cpu
                     required property double memPercent
-                    required property int rss
+                    required property real rss
                     required property double gpuMemMb
                     required property double ioRead
                     required property double ioWrite
