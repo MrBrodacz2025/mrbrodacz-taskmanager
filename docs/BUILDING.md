@@ -1,8 +1,11 @@
-# Budowanie i pakietowanie / Build & packaging
+# Build & packaging
 
-Dokumentacja dla Fedora 45 (x86_64). Wszystkie polecenia z katalogu głównego projektu.
+Written against Fedora 45 (x86_64) and Debian 13 "trixie". Run every command from the
+project root.
 
-## 1. Zależności
+## 1. Dependencies
+
+Fedora / RHEL / openSUSE:
 
 ```bash
 sudo dnf install -y \
@@ -12,76 +15,94 @@ sudo dnf install -y \
     qt6-qtbase-private-devel rpm-build
 ```
 
-| Pakiet | Po co |
-|---|---|
-| `qt6-qtbase-devel`, `qt6-qtdeclarative-devel` | Qt 6 Core/Gui/Qml/Quick + QML moduły, `qt_add_qml_module` |
-| `kf6-kirigami-devel` | komponenty Kirigami 6 (`org.kde.kirigami`) |
-| `extra-cmake-modules` | ustawienia KDE (draft; CMake nie wymaga ECM wprost, ale ułatwia integrację) |
-| `qt6-qttools-devel` / `qt6-linguist` | `lupdate`/`lrelease` dla katalogu PL (opcjonalne — bez nich build przechodzi, UI zostaje EN) |
-| NVML, smartctl, MangoHud | **nie są zależnościami** — wykrywane w locie; brak = sekcje pokazują „—” |
+Debian / Ubuntu:
 
-Sprawdzenie wersji Qt: `qmake6 -query QT_VERSION` (oczekiwane ≥ 6.5; testowano na 6.12).
+```bash
+sudo apt install -y \
+    build-essential cmake ninja-build extra-cmake-modules pkg-config \
+    qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools \
+    libkirigami-dev qml6-module-org-kde-kirigami \
+    qt6-qpa-plugins libqt6sql6-sqlite desktop-file-utils dpkg-dev
+```
+
+| Component | Why |
+|---|---|
+| `qt6-qtbase-devel` / `qt6-base-dev`, `qt6-qtdeclarative-devel` / `qt6-declarative-dev` | Qt 6 Core/Gui/Qml/Quick and `qt_add_qml_module` |
+| `kf6-kirigami-devel` / `libkirigami-dev` | Kirigami 6 components (`org.kde.kirigami`) |
+| `extra-cmake-modules` | KDE CMake settings (CMake does not require ECM directly, but it eases integration) |
+| `qt6-qttools-devel` / `qt6-l10n-tools` | `lupdate` / `lrelease` for the translation catalogs. Optional: without them the build still succeeds and the UI stays English |
+| NVML, `smartctl`, MangoHud | **Not dependencies** — detected at runtime; when absent those sections show `—` |
+
+Check the Qt version with `qmake6 -query QT_VERSION` (needs ≥ 6.5; built against 6.8.2
+on Debian 13 and 6.12.1 on Fedora 45).
 
 ## 2. Build
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-./build/mrbrodacz-taskmanager        # bezpośrednio, bez instalacji
+./build/mrbrodacz-taskmanager        # run directly, no install needed
 ```
 
-Instalacja systemowa (domyślnie `/usr/local`; nadpisz `--prefix`):
+System install (defaults to `/usr/local`; override with `--prefix`):
 
 ```bash
-./install.sh                          # deps + build + testy + install
-# albo ręcznie:
+./install.sh                          # deps + build + tests + install
+# or manually:
 sudo cmake --install build
 ```
 
-Odinstalowanie:
+Uninstall:
 
 ```bash
-./uninstall.sh                        # add --purge for user config too
+./uninstall.sh                        # add --purge to remove user config too
 ```
 
-Debug: `-DCMAKE_BUILD_TYPE=Debug`, w QML przyda się
+For debugging use `-DCMAKE_BUILD_TYPE=Debug`, and in QML
 `QML_IMPORT_TRACE=1 QT_LOGGING_RULES="qt.qml.import=true"`.
 
-## 3. Testy
+**QML edits need two ninja passes.** The QML AOT cache can still hold the previous
+iteration, so a change can look like it did nothing. Build twice before concluding that.
+
+## 3. Tests
 
 ```bash
 cmake --build build -t tst_parsers && ./build/tests/tst_parsers
 ctest --test-dir build --output-on-failure
 ```
 
-Testy pokrywają czyste parsery `/proc` i `/sys` oraz okno czasowe serii
-(`src/core/Parsers.h`, `src/core/Series.h`) — bez I/O, na fixture'ach.
+The tests cover the pure `/proc` and `/sys` parsers and the time-window series logic
+(`src/core/Parsers.h`, `src/core/Series.h`) — no I/O, fixture data only.
 
-## 4. Tłumaczenia (PL)
+Headless UI verification, without opening a window:
 
-Katalog źródłowy: `i18n/mrbrodacz-taskmanager_pl.ts`. Po zmianie stringów
-w `src/`:
+```bash
+HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+  MTM_SMOKE_PAGES=1 timeout 20 ./build/mrbrodacz-taskmanager
+```
+
+Exit `124` means the app survived until the timeout — a pass. Exit `255` means the QML
+root never loaded. `QT_ASSUME_STDERR_HAS_CONSOLE=1` is required, otherwise Qt discards
+the QML warnings this check is for.
+
+## 4. Translations
+
+The source strings are English. Catalogs live in `i18n/`, one `.ts` per language
+(`mrbrodacz-taskmanager_pl.ts` for Polish). After changing UI strings:
 
 ```bash
 lupdate CMakeLists.txt -no-obsolete -ts i18n/mrbrodacz-taskmanager_pl.ts
-# uzupełnij brakujące tłumaczenia (Qt Linguist albo edytor tekstu)
+# fill in the missing translations (Qt Linguist or a text editor)
 ```
 
-`qt_add_translations(... RESOURCE_PREFIX /i18n)` kompiluje `.qm` do zasobów
-aplikacji; przełączenie języka w Ustawieniach przeładowuje drzewo QML.
-Brak skompilowanego katalogu → UI zostaje angielski (fallback, bez błędu).
+`qt_add_translations(... RESOURCE_PREFIX /i18n)` compiles the `.qm` files into the
+application's resources. Switching language in Settings reloads the QML tree. If no
+compiled catalog is found the UI stays English — a fallback, never an error.
 
 ## 5. RPM
 
 ```bash
-sh -c 'cd packaging/rpm && rpmbuild -bb --define "_sourcedir $(pwd)" \
-      --define "_topdir $HOME/rpmbuild" mrbrodacz-taskmanager.spec' # wymaga tar.xza źródeł w SOURCES
-```
-
-Wygodniej przez `git-archive`/tarball:
-
-```bash
-VERSION=1.1.0
+VERSION=$(sed -n 's/^project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
 git archive --prefix=mrbrodacz-taskmanager-$VERSION/ HEAD | gzip > /tmp/src.tar.gz
 mkdir -p ~/rpmbuild/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
 tar -xzf /tmp/src.tar.gz -C /tmp
@@ -92,38 +113,70 @@ rpmbuild -bb ~/rpmbuild/SPECS/mrbrodacz-taskmanager.spec
 sudo dnf install ~/rpmbuild/RPMS/x86_64/mrbrodacz-taskmanager-$VERSION-*.rpm
 ```
 
-## 6. Flatpak — OGRANICZENIA PIASKOWNICY (przeczytaj przed dystrybucją)
+The `%changelog` entry must carry the real weekday name (`date "+%a"`), or rpmbuild warns
+about an invalid date.
+
+## 6. DEB
+
+The packaging lives in `packaging/debian/`; the build expects the Debian directory name,
+so it is copied into place first:
 
 ```bash
-flatpak install org.kde.Platform//6.8 org.kde.Sdk//6.8   # raz
+VERSION=$(sed -n 's/^project(.*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+NAME=mrbrodacz-taskmanager-$VERSION
+git archive --prefix=$NAME/ HEAD | tar -x -C /tmp
+cp -a packaging/debian /tmp/$NAME/debian
+( cd /tmp && tar -cJf ${NAME}_$VERSION.orig.tar.xz $NAME )
+( cd /tmp/$NAME && dpkg-buildpackage -us -uc -b )
+sudo apt install /tmp/mrbrodacz-taskmanager_${VERSION}-1_$(dpkg --print-architecture).deb
+```
+
+Targeted archives: Debian 13 "trixie" (Qt 6.8.2, Kirigami 6.13.0) and Ubuntu 26.04
+(Kirigami 6.24.0). Ubuntu 24.04 is **not** a target — its archive ships Kirigami 5 only,
+and no Kubuntu backport of the Kirigami source exists for it.
+
+## 7. AppImage
+
+The AppImage is what covers distributions that use neither RPM nor DEB (Arch, Gentoo,
+NixOS, …). It is built in a Debian container by `.github/workflows/release.yml`: the app
+is installed into an `AppDir`, the Qt and Kirigami QML import trees are copied in by hand
+because QML imports are invisible to `ldd`, and `linuxdeploy` + `linuxdeploy-plugin-qt`
+bundle the shared libraries and squash everything.
+
+The published AppImage is verified by running it on a Fedora base with no Qt or KDE
+packages installed.
+
+## 8. Flatpak — sandbox limitations (read before distributing)
+
+```bash
+flatpak install org.kde.Platform//6.8 org.kde.Sdk//6.8   # once
 flatpak-builder --user --install --force-clean flatpak-build \
     packaging/flatpak/com.mrbrodacz.TaskManager.json
 flatpak run com.mrbrodacz.TaskManager
 ```
 
-Manifest jest **eksperymentalny**. Nawet z uprawnieniami, których używa
-(`--allow=devel`, `--socket=session-bus`, `--filesystem=host:ro` — wszystkie
-„tainted” i nieakceptowane przez Flathub), Flatpak nigdy nie da pełnej
-funkcjonalności menedżera systemu:
+The manifest is **experimental**. Even with the permissions it uses (`--allow=devel`,
+`--socket=session-bus`, `--filesystem=host:ro` — all "tainted" and rejected by Flathub),
+Flatpak can never deliver full system-manager functionality:
 
-* **PID namespace**: bez `devel` karta Procesy widzi tylko procesy sandboxa.
-* **NVML/GPU**: `/dev/nvidia*` i `libnvidia-ml` nie są dostępne → sekcja GPU
-  pokaże „—” zamiast zmyślonych wartości (backend sysfs amdgpu bywa dostępny przez `host:ro`).
-* **system bus / polkit**: niedostępny — jednostki systemowe i log journal
-  poza sesją użytkownika są nieosiągalne; działa tylko scope *user*.
-* **Autostart**: pliki w `$XDG_CONFIG_HOME` to katalog `~/.var/app/...`;
-  wpis „użytkownika autostart” w sandboksie nie uruchomi się na hoście.
-* **hwmon/DMI**: odczyt zależy od montowania `/sys` przez bwrap; SMART
-  i większość pól DMI wymagają roota, więc w sandboxie są nieosiągalne.
-* **Powiadomienia**: działają przez portal/freedesktop notifications, jeśli
-  sesja udostępnia `session-bus`.
+* **PID namespace**: without `devel`, the Processes page sees only sandbox processes.
+* **NVML/GPU**: `/dev/nvidia*` and `libnvidia-ml` are unavailable → the GPU section shows
+  `—` instead of invented values (the amdgpu sysfs backend may work through `host:ro`).
+* **System bus / polkit**: unavailable — system units and journal logs outside your
+  session are unreachable; only the *user* scope works.
+* **Autostart**: `$XDG_CONFIG_HOME` is `~/.var/app/...`, so a sandboxed autostart entry
+  never runs on the host.
+* **hwmon/DMI**: reading depends on how bwrap mounts `/sys`; SMART and most DMI fields
+  need root, so they are unavailable in the sandbox.
+* **Notifications**: work through the portal / freedesktop notifications if the session
+  exposes `session-bus`.
 
-Wniosek: do codziennego użytku na Fedorze — **RPM / install.sh**.
-Flatpak nadaje się do demo UI (Pulpit/Wydajność przy `host:ro`).
+Conclusion: for daily use, **RPM / DEB / install.sh**. Flatpak is a UI demo
+(Dashboard and Performance with `host:ro`).
 
-## 7. Instalacja bez uprawnień root
+## 9. Installing without root
 
-Aplikacja nie potrzebuje roota. Działa z `/usr/local` lub nawet z katalogu
-projektu (`./build/mrbrodacz-taskmanager`). Operacje na jednostkach
-systemowych delegują do polkit agenta KDE — jeśli agent nie jest uruchomiony,
-operacja zwróci czytelny błąd autoryzacji zamiast „odmowy” bez powodu.
+The application does not need root. It runs from `/usr/local` or straight out of the
+project directory (`./build/mrbrodacz-taskmanager`). Operations on system units delegate
+to the KDE polkit agent — if no agent is running, the operation returns a readable
+authorization error instead of an unexplained refusal.

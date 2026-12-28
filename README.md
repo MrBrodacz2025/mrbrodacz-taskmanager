@@ -2,15 +2,16 @@
 
 # MrBrodacz Task Manager
 
-**Natywny menedżer zadań i monitor systemu dla Linuksa — C++20, Qt 6 QML, Kirigami 6.**
-Zero Electrona, zero Chromiuma, zero zmyślonych danych.
+**A native Linux task and system manager — C++20, Qt 6 QML, Kirigami 6.**
+No Electron, no Chromium, no fabricated numbers.
 
-*Native Linux task & system manager in C++20 + Qt 6 QML + Kirigami 6. No Electron,
-no fabricated values — every number comes from `/proc`, `/sys`, NVML, D-Bus or `journalctl`.*
+Every value on screen comes from `/proc`, `/sys`, NVML, D-Bus or `journalctl`.
+When a sensor cannot be read, the UI prints `—` plus the reason.
 
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-orange)
 ![Qt](https://img.shields.io/badge/Qt-6.5%2B-41cd52)
 ![Platform](https://img.shields.io/badge/platform-Linux-blue)
+![Build](https://img.shields.io/github/actions/workflow/status/MrBrodacz2025/mrbrodacz-taskmanager/build.yml?label=build)
 ![Release](https://img.shields.io/github/v/release/MrBrodacz2025/mrbrodacz-taskmanager?label=release)
 
 ![App dashboard preview](docs/assets/banner.jpg)
@@ -19,153 +20,176 @@ no fabricated values — every number comes from `/proc`, `/sys`, NVML, D-Bus or
 
 ---
 
-## Spis treści / Contents
+## Contents
 
-* [Dlaczego nie Electron](#dlaczego-nie-electron)
-* [Platformy i instalacja](#platformy-i-instalacja)
-* [Zrzuty ekranu](#zrzuty-ekranu)
-* [Co jest w środku](#co-jest-w-środku)
-* [Architektura](#architektura)
-* [Bezpieczeństwo](#bezpieczeństwo)
-* [Budowanie od zera](#budowanie-od-zera)
-* [Roadmapa](#roadmapa)
-* [Licencja](#licencja)
-
----
-
-## Dlaczego nie Electron
-
-Aplikacja to ~13 MB binarki zamiast ~200 MB pakietu z Chromium w środku. Próbkowanie
-`/proc` i `/sys` działa w jednym wątku roboczym, wykresy pracują tylko na widocznej
-karcie, a historia trzyma się w buforach pierścieniowych. 21 kart, wykresy na żywo
-i pełna kontrola nad procesami, usługami i dziennikiem — wszystko rysowane przez
-jeden własny `QQuickPaintedItem`.
-
-**Uczciwość danych to funkcja, nie detal.** Jeśli czujnik jest niedostępny
-(brak NVML, zamknięta ścieżka DMI, brak uprawnień), interfejs pokazuje `—` wraz z
-powodem. Nigdy nie zobaczysz tu liczby z sufitu.
-
-> The app is a 13 MB binary, not a 200 MB Chromium bundle. When a sensor is
-> unavailable the UI prints `—` plus the reason — never a made-up number.
+* [Why not Electron](#why-not-electron)
+* [Install](#install)
+* [Screenshots](#screenshots)
+* [What is inside](#what-is-inside)
+* [Architecture](#architecture)
+* [Languages](#languages)
+* [Security](#security)
+* [Building from source](#building-from-source)
+* [Roadmap](#roadmap)
+* [License](#license)
 
 ---
 
-## Platformy i instalacja
+## Why not Electron
 
-| Platforma | Status | Jak zainstalować |
+The release build is a single ~7 MB binary, not a 200 MB bundle carrying a browser
+engine. `/proc` and `/sys` sampling runs on one worker thread, chart repaints are
+skipped while a page is hidden, and history lives in ring buffers. 21 pages, live
+charts and full control over processes, services and the journal — all drawn by one
+custom `QQuickPaintedItem`.
+
+**Data honesty is a feature, not a detail.** No NVML, a locked DMI path, no
+permission for a raw SMART read — each of those shows `—` with an explanation
+instead of a plausible-looking guess.
+
+---
+
+## Install
+
+Grab the file for your distribution from [Releases](../../releases):
+
+| Your system | File | Install command |
 |---|---|---|
-| **Fedora / RHEL / openSUSE** | ✅ pełna funkcjonalność | RPM z [Releases](../../releases) — `sudo dnf install ./mrbrodacz-taskmanager-*.rpm` |
-| **Debian / Ubuntu / Linux Mint** | ✅ pełna funkcjonalność | DEB z [Releases](../../releases) — `sudo apt install ./mrbrodacz-taskmanager_*.deb` |
-| **Dowolna inna dystrybucja** | ✅ działa | **AppImage** z [Releases](../../releases) — `chmod +x`, odpal, nic nie instalujesz |
-| **Flatpak** | ⚠️ demo UI | `packaging/flatpak/` — piaskownica odcina procesy, GPU i usługi systemowe ([dlaczego](docs/BUILDING.md#6-flatpak--ograniczenia-piaskownicy-przeczytaj-przed-dystrybucją)) |
-| **Windows** | 🚧 w planach | Brak buildu — patrz [Roadmapa](#roadmapa) |
+| Fedora, RHEL, CentOS Stream, openSUSE, Mageia | `*-1.fcNN.x86_64.rpm` | `sudo dnf install ./mrbrodacz-taskmanager-*.rpm` |
+| Debian, Ubuntu, Linux Mint, Pop!_OS, Zorin | `*_1.1.0-1_amd64.deb` | `sudo apt install ./mrbrodacz-taskmanager_*.deb` |
+| Arch, Gentoo, NixOS, anything else | `*.AppImage` | `chmod +x`, run it — nothing is installed |
+| Any distribution, from source | `*.tar.xz` | see [Building from source](#building-from-source) |
 
-Wymagane środowisko graficzne: **KDE Plasma** (lub dowolne desktopowe z Qt 6 QML
-i Kirigami 6). Sesja **Wayland albo X11**. Testowane na Fedora 45 + Plasma 6 + Qt 6.12.
+The RPM and DEB are built on Fedora 45 and Debian 13 "trixie". Both are verified
+before publishing: the packaged binary is extracted, started headless, and every
+page is instantiated — a release never ships an artifact that was not run.
 
-### Najszybszy start
+**Requirements:** a Linux desktop (KDE Plasma, GNOME, Hyprland, …), Wayland or X11,
+Qt 6 ≥ 6.5 and Kirigami 6 at runtime. Tested on Fedora 45 + Plasma 6 + Qt 6.12.
+NVML, `smartctl` and MangoHud are detected at runtime, never required.
+
+Fastest path on any distribution:
 
 ```bash
 git clone https://github.com/MrBrodacz2025/mrbrodacz-taskmanager.git
 cd mrbrodacz-taskmanager
-./install.sh              # zależności (dnf) + build + instalacja do /usr/local
+./install.sh              # dependencies (dnf) + build + install to /usr/local
 mrbrodacz-taskmanager
 ```
 
 ---
 
-## Zrzuty ekranu
+## Screenshots
 
-Każdy zrzut pochodzi z działającej binarki. Dane są prawdziwe, pobrane z systemu
-w momencie zdjęcia; środowisko pokazowe jest celowo odizolowane, więc karty GPU i
-sprzętowe mają tam `—` zamiast wartości z cudzej maszyny.
+Every screenshot comes from a running binary. The data is real, sampled from the
+system at the moment of capture. The capture environment is an intentionally
+isolated container, so the GPU and hardware pages show `—` there rather than
+borrowing numbers from someone else's machine.
 
 | | |
 |---|---|
-| ![Pulpit](docs/screenshots/01-dashboard.png) | ![Procesy](docs/screenshots/02-processes.png) |
-| **Pulpit** — CPU, GPU, RAM, sieć i temperatura na jednym ekranie, odświeżanie co 1 s. | **Procesy** — sortowanie, szukanie, grupa po aplikacji, kill, nice, affinity, IO na proces. |
+| ![Dashboard](docs/screenshots/01-dashboard.png) | ![Processes](docs/screenshots/02-processes.png) |
+| **Dashboard** — CPU, GPU, RAM, network and temperature on one screen, 1 s refresh. | **Processes** — sort, search, group by application, kill, nice, affinity, per-process I/O. |
 | ![Monitoring](docs/screenshots/03-monitoring.png) | ![CPU](docs/screenshots/04-cpu.png) |
-| **Monitoring** — historia CPU/Pamięci/SWAP/GPU/VRAM/Dysków/Ethernetu/Wi-Fi w oknie 30–300 s, peak i minimum w oknie. | **CPU** — obciążenie per-rdzeń, zegar z boostem, load average, moc pakietu. |
-| ![Dyski](docs/screenshots/05-disks.png) | ![Ustawienia](docs/screenshots/06-settings.png) |
-| **Dyski** — odczyt/zapis i busy per urządzenie, typ SATA/NVMe, pojemność, SMART przez UDisks2. | **Ustawienia** — 8 akcentów, motyw ciemny/jasny/system, język PL/EN, progi alertów, kolory wykresów. |
+| **Monitoring** — history for CPU / memory / swap / GPU / VRAM / disks / Ethernet / Wi-Fi in a 30–300 s window, with peak and minimum. | **CPU** — per-core load, clocks with boost, load average, package power. |
+| ![Disks](docs/screenshots/05-disks.png) | ![Settings](docs/screenshots/06-settings.png) |
+| **Disks** — read/write and busy per device, SATA/NVMe type, capacity, SMART through UDisks2. | **Settings** — 8 accents, dark/light/system theme, UI language, alert thresholds, chart colors. |
 
 ---
 
-## Co jest w środku
+## What is inside
 
-21 kart pogrupowanych w pięć sekcji bocznych:
+21 pages grouped into five sidebar sections: Overview, Performance, Hardware,
+Gaming & media, System.
 
-**Przegląd**
-* **Pulpit** — CPU (użycie, per-rdzeń, zegar, load), GPU (util, VRAM, temperatura, moc), RAM/SWAP, dyski, sieć ↓/↑, temperatury, uptime, liczba procesów.
+**Overview**
+* **Dashboard** — CPU (usage, per-core, clocks, load), GPU (utilization, VRAM, temperature, power), RAM/swap, disks, network ↓/↑, temperatures, uptime, process count.
 
-**Wydajność**
-* **Monitoring** — osobne wykresy historii dla CPU, RAM, SWAP, GPU, VRAM, dysków, Ethernetu i Wi-Fi.
-* **CPU · Pamięć · SWAP · GPU · VRAM · Dyski · Ethernet · Wi-Fi** — jedna karta na podsystem, z per-rdzeniami, slotami DIMM, iostatem i statystykami interfejsów.
+**Performance**
+* **Monitoring** — separate history charts for CPU, memory, swap, GPU, VRAM, disks, Ethernet and Wi-Fi.
+* **CPU · Memory · SWAP · GPU · VRAM · Disks · Ethernet · Wi-Fi** — one page per subsystem, with per-core data, DIMM slots, I/O saturation and interface statistics.
 
-**Sprzęt**
-* **Temperatury** — pełna tablica hwmon: CPU, NVMe, GPU, Wi-Fi, mostek północny, wentylatory RPM.
-* **Zasilanie** — profile power-profiles-daemon / tuned-ppd przez D-Bus, limit i pobór mocy GPU.
-* **Bezpieczeństwo** — stan SELinux, firewalld, Secure Boot (odczyt, bez zmian — kieruje do paneli KDE).
+**Hardware**
+* **Temperatures** — the full hwmon table: CPU, NVMe, GPU, Wi-Fi, chipset, fan RPM.
+* **Power** — power-profiles-daemon / tuned-ppd profiles over D-Bus, GPU power limit and draw.
+* **Security** — SELinux state, firewalld, Secure Boot (read-only; it points you at the KDE panels to change anything).
 
-**Aplikacje i gry**
-* **Gry** — automatyczne wykrywanie Steam/Proton/Wine/Lutris/Gamescope, CPU/GPU/VRAM/temperatura podczas gry. Cztery widoki w sekcji: **Gry**, **MangoHud** (FPS i frametime tylko gdy overlay zapisuje log), **OBS** (wpływ nagrywania na klatki) i **Optymalizacja** (gotowe profile ustawień).
-* **Autostart** — wpisy XDG (`~/.config/autostart` + systemowe), włącz/wyłącz, dodaj/usuń — bez roota, przez plik nadpisań użytkownika.
-* **Aplikacje i pakiety** — RPM + Flatpak: liczba, rozmiar, aktualizacje bezpieczeństwa, odinstalowanie z potwierdzeniem.
+**Gaming & media**
+* **Gaming** — automatic Steam/Proton/Wine/Lutris/Gamescope detection with CPU/GPU/VRAM/temperature while playing. Four views in the section: **Games**, **MangoHud** (FPS and frametime only when the overlay writes a log), **OBS** (recording's cost in frames) and **Optimization** (ready-made setting profiles).
+* **Autostart** — XDG entries (`~/.config/autostart` plus system-wide), enable/disable, add/remove — no root needed, written as a user override file.
+* **Installed Apps** — RPM + Flatpak: count, size, security updates, uninstall with confirmation.
 
 **System**
-* **Procesy** — nazwa + ikona, PID, CPU %, RAM, GPU/VRAM (NVML), IO dysku, użytkownik, stan, wątki; **zakończ / wymuś**, **priorytet (nice)**, **CPU affinity**, panel szczegółów (`exe`, `cmdline`, `cwd`, zmienne środowiskowe).
-* **Usługi** — jednostki systemd user i system przez D-Bus: start/stop/restart/enable/disable, wyszukiwarka, szczegóły, podgląd logów; autoryzacja polkit.
-* **Dziennik** — journald z filtrami, przełącznik „tylko sesja użytkownika”, eksport do pliku.
-* **Użytkownicy** — sesje logind (seat, Wayland/X11, aktywna/zdalna) i zużycie CPU/RAM na użytkownika.
-* **Ustawienia** — akcent, motyw, język PL/EN, częstotliwość odświeżania, okno historii, jednostki temperatury, zasobnik, progi powiadomień.
+* **Processes** — name + icon, PID, CPU %, RAM, GPU/VRAM (NVML), disk I/O, user, state, threads; **terminate / force-kill**, **priority (nice)**, **CPU affinity**, and a details panel (`exe`, `cmdline`, `cwd`, environment).
+* **Services** — systemd user and system units over D-Bus: start/stop/restart/enable/disable, search, details, log preview; authorization through polkit.
+* **Event Log** — journald with filters, a "user session only" switch, and export to a file.
+* **Users** — logind sessions (seat, Wayland/X11, active/remote) and CPU/RAM per user.
+* **Settings** — accent, theme, UI language, refresh rate, history window, temperature units, tray icon, notification thresholds.
 
 ---
 
-## Architektura
+## Architecture
 
 ```
 src/
-├── main.cpp              boot, QML engine, tłumaczenia
-├── AppController.{h,cpp} jedyny most QML ↔ C++ (właściwości, metody, sygnały)
-├── core/                 22 kolektory i modele (bez Qt Quick)
-│   ├── Parsers.h         czyste parsery /proc i /sys — w 100% pokryte testami
+├── main.cpp              boot, QML engine, translation catalogs
+├── AppController.{h,cpp} the single QML ↔ C++ bridge (properties, methods, signals)
+├── core/                 22 collectors and models (no Qt Quick anywhere)
+│   ├── Parsers.h         pure /proc and /sys parsers — fully covered by tests
 │   ├── CpuCollector MemCollector DiskCollector NetCollector SensorsCollector GpuCollector
 │   ├── ProcessModel ServiceModel AutostartModel UserSessionModel JournalModel
 │   ├── GameMonitor GameSuiteModel PackageModel SecurityModel PowerProfileModel
-│   └── HistoryStore      SQLite w ~/.local/share/MrBrodacz/TaskManager
-├── ui/LineChartItem      własny wykres (QQuickPaintedItem), ~30 fps bez odświeżania sceny
-└── qml/                  Main.qml + 47 komponentów + 21 stron
+│   └── HistoryStore      SQLite under ~/.local/share/MrBrodacz/TaskManager
+├── ui/LineChartItem      custom chart (QQuickPaintedItem), ~30 fps without scene repaint
+└── qml/                  Main.qml + 47 components + 21 pages
 ```
 
-* **Wątek roboczy `mtm-sampler`** — całe I/O z `/proc` i `/sys` poza wątkiem GUI;
-  QML dostaje gotowe wartości kolejkowanymi sygnałami.
-* **Bufory pierścieniowe** historii zamiast kopiowania logów.
-* **D-Bus i `journalctl` wyłącznie asynchronicznie** (QProcess + watchers) — żaden
-  tick odświeżania nie blokuje interfejsu.
-* **Brak zależności od libsystemd** — D-Bus + `journalctl` dają te same dane, a
-  instalacja jest mniejsza.
-* **Granica platformy**: cały kod zależny od Linuksa siedzi w `src/core/`, warstwa
-  UI jest czysto platformowo-neutralna. To dzięki temu port na inne systemy jest
-  wykonalny (patrz [Roadmapa](#roadmapa)).
+* **`mtm-sampler` worker thread** — all `/proc` and `/sys` I/O stays off the GUI thread; QML receives finished values through queued signals.
+* **Ring buffers** for history instead of copying logs around.
+* **D-Bus and `journalctl` are always asynchronous** (QProcess + watchers) — no refresh tick can block the interface.
+* **No libsystemd dependency** — D-Bus and `journalctl` give the same data and keep the install smaller.
+* **Platform boundary**: every Linux-specific call lives in `src/core/`; the UI layer is platform-neutral. That is what makes a port to other systems feasible (see [Roadmap](#roadmap)).
 
 ---
 
-## Bezpieczeństwo
+## Languages
 
-* Aplikacja **nigdy** nie działa jako root. Przywilejowane operacje idą przez
-  systemd → **polkit**, który sam pyta o uprawnienia.
-* Zabijanie procesu, zmiana priorytetu i affinity działają tylko na procesach,
-  które możesz kontrolować (jądro zwraca `EPERM` → komunikat w UI).
-* Akcje nieodwracalne (`kill -9`, stop usługi, odinstaluj pakiet) wymagają potwierdzenia.
-* Niedostępne dane mają status `—` i wyjaśnienie przyczyny.
+The repository is written in English and so are the source strings — every user-facing
+label in QML goes through `qsTr()` (1026 calls across 70 files). The application
+itself is multilingual: compiled catalogs are loaded at startup and the interface is
+rebuilt when you switch language in **Settings**.
 
-Znalazłeś podatność? Otwórz issue — patrz [SECURITY](SECURITY.md).
+| Language | Status | Catalog |
+|---|---|---|
+| English | complete (source strings) | built in |
+| Polish | complete | `i18n/mrbrodacz-taskmanager_pl.ts` |
+
+"Follow system" picks the catalog from the desktop locale and falls back to English
+when no catalog matches, so a missing translation can never stop the app from starting.
+
+Adding a language is a two-step job: run `lupdate` to extract the strings, translate
+the new `.ts`, and add it to `TS_FILES` in `CMakeLists.txt`. `lrelease` runs as part of
+the normal build. Contributions welcome — see [CONTRIBUTING](CONTRIBUTING.md).
 
 ---
 
-## Budowanie od zera
+## Security
 
-Pełna instrukcja (Fedora, Debian/Ubuntu, testy, pakietowanie): [docs/BUILDING.md](docs/BUILDING.md).
+* The application **never** runs as root. Privileged operations go through systemd →
+  **polkit**, which prompts on its own.
+* Killing a process, changing priority or affinity only works on processes you own
+  (the kernel returns `EPERM` → the UI says so).
+* Irreversible actions (`kill -9`, stopping a service, uninstalling a package) require confirmation.
+* Unavailable data is reported as `—` with the reason.
+
+Found a vulnerability? See [SECURITY](SECURITY.md) — please use a private advisory
+rather than a public issue.
+
+---
+
+## Building from source
+
+Full instructions (Fedora, Debian/Ubuntu, tests, packaging): [docs/BUILDING.md](docs/BUILDING.md).
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -174,37 +198,45 @@ ctest --test-dir build --output-on-failure
 ./build/mrbrodacz-taskmanager
 ```
 
-Zależności budowania to Qt 6 ≥ 6.5 (Core, Gui, Widgets, Quick, QuickControls2, Qml,
-DBus, Concurrent, Network, Sql), Kirigami 6, CMake ≥ 3.22 i kompilator z C++20.
-NVML, smartctl i MangoHud **nie są zależnościami** — są wykrywane w locie.
+Build dependencies: a C++20 compiler, CMake ≥ 3.22, Qt 6 ≥ 6.5 (Core, Gui, Widgets,
+Quick, QuickControls2, Qml, DBus, Concurrent, Network, Sql) and Kirigami 6.
 
-Każdy tag `v*` odpala GitHub Actions, który buduje RPM, DEB, AppImage i tarball
-źródłowy i publikuje je jako [Release](../../releases).
+Every `v*` tag runs the GitHub Actions workflow that builds the RPM, the DEB, the
+AppImage and the source tarball, and publishes them as a [Release](../../releases).
 
 ---
 
-## Roadmapa
+## Roadmap
 
-| Kolejność | Zadanie | Stan |
+| # | Task | Status |
 |---|---|---|
-| 1 | Fedora: RPM, testy, smoke test UI w CI | ✅ gotowe |
-| 2 | Debian/Ubuntu: DEB + backport zależności Kirigami 6 | 🔜 w toku |
-| 3 | AppImage dla reszty dystrybucji | 🔜 w toku |
-| 4 | **Warstwa platformowa** (`IPlatformBackend`) odzielająca `src/core/` od Linuksa | 🚧 projektowane |
-| 5 | **Backend Windows**: procesy (EnumProcesses/PSAPI), CPU (GetSystemTimes), RAM (GlobalMemoryStatusEx), dyski (PDH), sieć (GetIfTable2), usługi (SCM), dziennik (EVT), autostart (rejestr), NVML (nvml.dll działa na Windows natywnie) | 🚧 planowane |
-| 6 | **Backend macOS**: sysctl, libproc, IOKit | 💭 pomysł |
+| 1 | Fedora: RPM, unit tests, headless UI smoke test in CI | ✅ done |
+| 2 | Debian/Ubuntu: DEB with the real Kirigami 6 package names | ✅ done |
+| 3 | AppImage for every other distribution | ✅ done |
+| 4 | **Platform layer** (`IPlatformBackend`) separating `src/core/` from Linux | 🚧 in design |
+| 5 | **Windows backend**: processes (EnumProcesses/PSAPI), CPU (GetSystemTimes), RAM (GlobalMemoryStatusEx), disks (PDH), network (GetIfTable2), services (SCM), event log (EVT), autostart (registry), NVML (`nvml.dll` is native on Windows) | 🚧 planned |
+| 6 | **macOS backend**: sysctl, libproc, IOKit | 💭 idea |
 
-**Dlaczego Windows nie jest jeszcze gotowy.** Kolektory czytają `/proc`, `/sys`,
-D-Bus (systemd, logind, UDisks2, PowerProfiles), polkit i `journalctl`. Na Windows
-te źródła nie istnieją, a ich odpowiedniki mają inny model danych (SCM zamiast
-jednostek, Event Log zamiast journala, rejestr zamiast plików XDG). Wypuszczenie
-`.exe` przed portem dałoby aplikację, która uruchamia się z pustymi kartami —
-wolę tego nie udostępniać jako „działa na Windows". Port zaczyna się od punktu 4.
+**Why there is no Windows build yet.** Two concrete things stand in the way, and both
+are measured rather than assumed:
+
+1. **The data layer is Linux-shaped.** 13 files in `src/core/` read `/proc`, `/sys`,
+   D-Bus (systemd, logind, UDisks2, PowerProfiles), polkit and `journalctl`. Windows has
+   analogues for most of it, but with a different data model — SCM instead of units,
+   the Event Log instead of the journal, the registry instead of XDG files.
+2. **Kirigami 6 is not packaged for Windows.** 46 QML files import `org.kde.kirigami`
+   (54 references: `Kirigami.Icon` ×43, `Kirigami.Theme` ×11, `Kirigami.ColorUtils` ×2,
+   `Kirigami.ApplicationWindow` ×1). That surface is narrow enough to shim onto plain
+   `QtQuick.Controls` — the app already forces the Basic style and pushes its own
+   palette — which would make a Qt-only Windows build possible from upstream Qt.
+
+Shipping an `.exe` before that work exists would give you an application that opens
+with empty pages. I would rather not call that "works on Windows". Step 4 is where the
+port starts.
 
 ---
 
-## Licencja
+## License
 
-GPL-3.0-or-later — pełny tekst w [LICENSE](LICENSE), skrót w [COPYING](COPYING).
-Ikona aplikacji (`resources/icons/app.svg`) jest mojego autorstwa i jest objęta tą
-samą licencją.
+GPL-3.0-or-later — full text in [LICENSE](LICENSE), short notice in [COPYING](COPYING).
+The application icon (`resources/icons/app.svg`) is my own work and carries the same license.

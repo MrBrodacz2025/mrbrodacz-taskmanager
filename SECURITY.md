@@ -1,41 +1,39 @@
-# Security Policy / Polityka bezpieczeństwa
+# Security Policy
 
-## Zakres
+MrBrodacz Task Manager is **privileged by nature**: it lists processes, lets you kill
+them, changes priority, manages systemd units and reads the system journal. This
+document is about the application, not about your distribution.
 
-MrBrodacz Task Manager jest narzędziem **uprzywilejowanym z natury**: pokazuje
-procesy, pozwala je zabijać, zmieniać priorytet, zarządzać jednostkami systemd i
-czytać dziennik systemowy. Sekcja dotyczy samej aplikacji, nie Twojej dystrybucji.
+## What the application does not do
 
-## Czego aplikacja **nie** robi
+* It never runs as root and never calls `sudo`. Privileged operations go over the
+  systemd D-Bus interface and authorization is enforced by **polkit** (the KDE agent
+  prompts for a password).
+* It makes no network requests. The only external commands are local package queries
+  (`dnf`, `flatpak`) on the Apps page and `journalctl` / `systemctl` on their own pages.
+* It writes nothing outside `~/.config/MrBrodacz/` (settings) and
+  `~/.local/share/MrBrodacz/TaskManager/` (SQLite metric history).
+* No telemetry, no analytics, no phone-home.
 
-* Nie działa jako root i nie wywołuje `sudo`. Przywilejowane operacje idą przez
-  D-Bus systemd, a autoryzację wymusza **polkit** (agent KDE pyta o hasło).
-* Nie pobiera i nie wysyła danych sieciowych — jedynym wyjątkiem jest lokalne
-  `dnf`/`flatpak` odpytywane w karcie Aplikacje oraz `journalctl`/`systemctl`
-  wywoływane lokalnie.
-* Nie zapisuje nic poza `~/.config/MrBrodacz/` (ustawienia) i
-  `~/.local/share/MrBrodacz/TaskManager/` (historia metryk w SQLite).
-* Nie zbiera telemetrii, nie używa sieci w celach analitycznych.
+## Reporting a vulnerability
 
-## Zgłaszanie podatności
+**Do not open a public issue for a vulnerability.** Use GitHub's private report form:
+the **Security → Report a vulnerability** tab ([form](../../security/advisories/new)).
+It keeps the discussion out of public view until a fix exists.
 
-**Nie zakładaj publicznego issue dla podatności.** Użyj prywatnego zgłoszenia
-GitHub: zakładka **Security → Report a vulnerability**
-([formularz](../../security/advisories/new)). Pozwala to prowadzić dyskusję
-bez upubliczniania szczegółów.
+I respond within 7 days. If the report is valid:
 
-Odpowiadam w ciągu 7 dni. Jeśli zgłoszenie jest uzasadnione:
+1. The fix is prepared in a private branch.
+2. A new version is published in [Releases](../../releases) describing the class of
+   problem.
+3. We agree together whether and how to disclose the details (coordinated disclosure).
 
-1. Przygotowuję poprawkę w prywatnej gałęzi.
-2. Publikuję nową wersję w [Releases](../../releases) z opisem klasy problemu.
-3. Wspólnie ustalamy, czy i jak ogłosić szczegóły (coordinated disclosure).
+## Known limits of the threat model
 
-## Znane granice modelu zagrożeń
-
-| Obszar | Rzeczywistość |
+| Area | Reality |
 |---|---|
-| `kill` / `nice` / affinity | Działają tylko na procesach, które możesz kontrolować. Jądro odmawia (`EPERM`) → komunikat w UI. Nie da się zabić procesu cudzego użytkownika bez polkit. |
-| Jednostki systemd (system) | Wymagają autoryzacji polkit. Odmowa = czytelny błąd, nie cichy brak akcji. |
-| Odinstalowywanie pakietów | Potwierdzenie w oknie dialogowym; operacja delegowana do menedżera pakietów. |
-| Flatpak | Piaskownica **ogranicza** funkcjonalność (własna przestrzeń PID, brak dostępu do busa systemowego). Patrz [docs/BUILDING.md](docs/BUILDING.md). |
-| Dziennik zdarzeń | `journalctl` bez uprawnień odczytuje tylko logi Twojej sesji — to celowe i zgodne z polityką dystrybucji. |
+| `kill` / `nice` / affinity | Only work on processes you are allowed to control. The kernel refuses (`EPERM`) and the UI says so. You cannot kill another user's process without polkit. |
+| Systemd system units | Require polkit authorization. A refusal is shown as a readable error, never as a silent no-op. |
+| Package uninstall | Confirmed in a dialog; the operation is delegated to the package manager. |
+| Flatpak | The sandbox **reduces** functionality (private PID namespace, no system bus access). See [docs/BUILDING.md](docs/BUILDING.md). |
+| Journal | Without extra rights `journalctl` reads only your own session's logs. That is deliberate and matches distribution policy. |

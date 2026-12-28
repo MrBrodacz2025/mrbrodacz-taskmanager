@@ -1,9 +1,13 @@
 # Contributing
 
-Build, test and packaging entry points: [docs/BUILDING.md](docs/BUILDING.md).
+Build, test and packaging details: [docs/BUILDING.md](docs/BUILDING.md).
 Security issues: [SECURITY.md](SECURITY.md) — **not** a public issue.
 
-## Zanim otworzysz PR
+The repository, code comments and commit messages are in English. The user interface
+is translated through Qt catalogs, so UI strings stay wrapped in `qsTr()` — see
+[Adding a language](#adding-a-language).
+
+## Before opening a PR
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -11,45 +15,59 @@ cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 ```
 
-Zmiany w QML wymagają **dwóch przejść ninja** — cache AOT bywa aktualny z poprzedniej
-iteracji. Po edycji `src/qml/**` przebuduj drugi raz, zanim uznasz, że zmiana „nie działa".
+QML changes need **two ninja passes** — the AOT cache can still hold the previous
+iteration. After editing `src/qml/**`, build a second time before concluding that a
+change "does nothing".
 
-Weryfikacja bez uruchamiania okna:
+Verification without opening a window:
 
 ```bash
 HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
   MTM_SMOKE_PAGES=1 timeout 20 ./build/mrbrodacz-taskmanager
 ```
 
-Kod wyjścia `124` znaczy, że aplikacja żyła do timeoutu — to sukces. `255` = nie
-utworzono korzenia QML. `QT_ASSUME_STDERR_HAS_CONSOLE=1` jest obowiązkowy, bo bez
-niego Qt połyka ostrzeżenia QML.
+Exit code `124` means the app lived until the timeout — that is a pass. `255` means the
+QML root never loaded. `QT_ASSUME_STDERR_HAS_CONSOLE=1` is mandatory: without it Qt
+swallows the QML warnings that this check exists to catch.
 
-## Zasady kodu
+## Code rules
 
-* **C++20, Qt6-only.** Bez nowych zależności bez dyskusji w issue.
-* **Nowe dane = nowy kolektor w `src/core/` + parser w `Parsers.h` + test.** Logika
-  parsowania `/proc`/`sysfs` musi pozostać funkcją czystą, żeby dało ją przetestować
-  na fixture'ach bez I/O.
-* **QML nie dotyka systemu plików ani D-Busa bezpośrednio.** Wszystko przez
-  `AppController` i modele.
-* **Wartość niedostępna to `—`, nie zero.** Kolektor zwraca `-1`/pusty, UI pokazuje
-  `UnavailableNotice` z powodem. Fallback „0" jest traktowany jak błąd.
-* **Nie blokuj wątku GUI.** I/O z `/proc` i `/sys` w wątku `mtm-sampler`, procesy
-  zewnętrzne wyłącznie asynchronicznie.
-* Nowe stringi UI wymagają tłumaczenia: `lupdate CMakeLists.txt -no-obsolete -ts
-  i18n/mrbrodacz-taskmanager_pl.ts`.
-* Formatowanie: 4 spacje, `{` w tej samej linii, nawiasy klamrowe zawsze.
+* **C++20, Qt 6 only.** No new dependency without discussing it in an issue first.
+* **Support the oldest Qt in the matrix, not the newest.** CI builds against Debian 13
+  (Qt 6.8) and Fedora (Qt 6.12). Qt's QML `String.arg()` is a good example:
+  `"%1 · %2".arg(a, b)` is silently tolerated by newer Qt and a hard error on 6.8,
+  because the second parameter is a field width, not a second value. Chain the calls.
+* **New data = a collector in `src/core/` + a parser in `Parsers.h` + a test.** The
+  `/proc` and `/sys` parsing logic must stay a pure function so it can be tested against
+  fixtures without any I/O.
+* **QML never touches the filesystem or D-Bus directly.** Everything goes through
+  `AppController` and the models.
+* **An unavailable value is `—`, not zero.** A collector returns `-1`/empty and the UI
+  shows `UnavailableNotice` with the reason. A "0" fallback counts as a bug.
+* **Never block the GUI thread.** `/proc` and `/sys` I/O belongs on the `mtm-sampler`
+  thread; external processes run asynchronously through `QProcess` + watchers.
+* Formatting: 4 spaces, opening brace on the same line, braces always written out.
 
-## Wersjonowanie
+## Adding a language
 
-Bump wersji to **cztery** miejsca naraz: `project(... VERSION ...)` w
-`CMakeLists.txt`, `Version:` w `packaging/rpm/mrbrodacz-taskmanager.spec`, wpis
-`%changelog` (z prawdziwym dniem tygodnia) oraz `VERSION` w `docs/BUILDING.md`.
-Tag `vX.Y.Z` odpala CI i publikuje Release.
+The interface is English by source, translated through `.ts` catalogs:
 
-## Czego nie robić
+1. Extract the strings: `lupdate CMakeLists.txt -no-obsolete -ts i18n/mrbrodacz-taskmanager_<code>.ts`
+2. Translate the new file (fill every `<translation>` element).
+3. Add it to `TS_FILES` in `CMakeLists.txt` — `lrelease` compiles it during a normal build.
 
-* Nie dodawać zależności od `libsystemd` — D-Bus i `journalctl` dają te same dane.
-* Nie pisać kodu platformowego poza `src/core/` (granica portu na inne OS-y).
-* Nie commitować `build/`, `dist/`, `*.qm` — są w `.gitignore`.
+`main.cpp` loads `mrbrodacz-taskmanager_<code>.qm` and falls back to English when a
+catalog is missing, so a partial translation can never break startup.
+
+## Versioning
+
+A version bump touches **four** places at once: `project(... VERSION ...)` in
+`CMakeLists.txt`, `Version:` in `packaging/rpm/mrbrodacz-taskmanager.spec`, the
+`%changelog` entry (with the true weekday name, or rpmbuild warns), and `VERSION` in
+docs/BUILDING.md. A `vX.Y.Z` tag runs CI and publishes the Release.
+
+## What not to do
+
+* Do not add a `libsystemd` dependency — D-Bus and `journalctl` already provide the same data.
+* Do not write platform-specific code outside `src/core/` — that directory is the port boundary.
+* Do not commit `build/`, `dist/` or `*.qm` — they are in `.gitignore`.
