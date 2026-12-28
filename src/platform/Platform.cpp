@@ -20,6 +20,7 @@ Platform::Platform() {
     gpu_ = std::make_unique<LinuxGpuSource>();
     process_ = std::make_unique<LinuxProcessSource>();
     notification_ = std::make_unique<LinuxNotificationSource>();
+    elevation_ = std::make_unique<LinuxElevationSource>();
 #else
     // No backend for this operating system. The collectors keep their unavailable
     // state, so the application still starts and says so on screen.
@@ -45,6 +46,7 @@ bool Platform::has(Capability capability) const {
     case GpuTelemetry: return gpu_ != nullptr;
     case ProcessTelemetry: return process_ != nullptr;
     case NotificationDelivery: return notification_ != nullptr;
+    case PrivilegedExecution: return elevation_ != nullptr;
     }
     return false;
 }

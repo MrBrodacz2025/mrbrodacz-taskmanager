@@ -160,4 +160,22 @@ public:
     virtual void post(const Notification &note) = 0;
 };
 
+// Running something as another user is the one place the app cannot act on its own, so every
+// part of that question that differs between systems lives here: which program turns a
+// command into a password prompt, which commands may be passed through it, and what to tell
+// the person when nothing answered. Deciding *when* to ask, and reporting the outcome, stays
+// in PolkitRunner. A platform with no backend returns nothing and no privileged control
+// appears anywhere in the UI.
+class IElevationSource {
+public:
+    virtual ~IElevationSource() = default;
+
+    // The privileged operations this platform offers, allow-lists included.
+    virtual QVector<PrivilegedAction> defaultActions() = 0;
+
+    // Resolved on each launch rather than cached: a launcher installed after startup
+    // should work without restarting the application.
+    virtual ElevationLauncher launcher() = 0;
+};
+
 } // namespace platform

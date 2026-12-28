@@ -90,4 +90,10 @@ public:
     void post(const Notification &note) override;
 };
 
+class LinuxElevationSource : public IElevationSource {
+public:
+    QVector<PrivilegedAction> defaultActions() override;
+    ElevationLauncher launcher() override;
+};
+
 } // namespace platform

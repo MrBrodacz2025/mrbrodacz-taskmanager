@@ -1,53 +1,15 @@
 #include "PolkitRunner.h"
 
+#include "platform/Platform.h"
+#include "platform/TelemetrySources.h"
+
 #include <QFileInfo>
 #include <QProcess>
-#include <QRegularExpression>
-#include <QStandardPaths>
-
-namespace {
-
-QString pkexecPath() {
-    const QString found = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
-    return found.isEmpty() ? QStringLiteral("/usr/bin/pkexec") : found;
-}
-
-// Package-name shaped token: no path separators, no leading dash (option
-// smuggling), limited charset. Used by the dnf allow-list entries.
-bool isPackageName(const QString &s) {
-    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9._+][-A-Za-z0-9._+]*$"));
-    return re.match(s).hasMatch();
-}
-
-} // namespace
 
 PolkitRunner::PolkitRunner(QObject *parent) : QObject(parent) {
-    // Allow-list seeded from §5.7. Nothing is wired to a control yet; later
-    // stages call start() for these (or register their own actions).
-    registerAction({QStringLiteral("gpu.power.limit"), QStringLiteral("/usr/bin/nvidia-smi"),
-                    QStringLiteral("Set the GPU power limit"),
-                    [](const QStringList &a) {
-                        // exactly: -pl <integer>
-                        return a.size() == 2 && a.at(0) == QLatin1String("-pl")
-                               && QRegularExpression(QStringLiteral("^[0-9]+$")).match(a.at(1)).hasMatch();
-                    }});
-    registerAction({QStringLiteral("dnf.upgrade.security"), QStringLiteral("/usr/bin/dnf"),
-                    QStringLiteral("Install security updates"),
-                    [](const QStringList &a) {
-                        if (a.isEmpty() || a.at(0) != QLatin1String("upgrade")) return false;
-                        for (int i = 1; i < a.size(); ++i)
-                            if (a.at(i) != QLatin1String("--security") && !isPackageName(a.at(i)))
-                                return false;
-                        return true;
-                    }});
-    registerAction({QStringLiteral("dnf.remove"), QStringLiteral("/usr/bin/dnf"),
-                    QStringLiteral("Remove packages"),
-                    [](const QStringList &a) {
-                        if (a.size() < 2 || a.at(0) != QLatin1String("remove")) return false;
-                        for (int i = 1; i < a.size(); ++i)
-                            if (!isPackageName(a.at(i))) return false;
-                        return true;
-                    }});
+    elevation_ = platform::Platform::get().elevation();
+    if (!elevation_) return;
+    for (const auto &action : elevation_->defaultActions()) registerAction(action);
 }
 
 PolkitRunner::~PolkitRunner() {
@@ -80,9 +42,12 @@ QString PolkitRunner::check(const QString &id, const QStringList &args) const {
 QString PolkitRunner::start(const QString &id, const QStringList &args) {
     if (proc_)
         return QStringLiteral("Another privileged operation is still running.");
+    if (!elevation_)
+        return QStringLiteral("Privileged execution is unavailable on this platform.");
     const QString err = check(id, args);
     if (!err.isEmpty()) return err;
 
+    const platform::ElevationLauncher launcher = elevation_->launcher();
     const Action &a = actions_.value(id);
     auto *p = new QProcess(this);
     activeId_ = id;
@@ -102,10 +67,10 @@ QString PolkitRunner::start(const QString &id, const QStringList &args) {
                 emit busyChanged();
             });
     connect(p, &QProcess::errorOccurred, this,
-            [this, p, id](QProcess::ProcessError e) {
+            [this, p, id, launcher](QProcess::ProcessError e) {
                 if (e == QProcess::FailedToStart) {
-                    emit completed(id, false,
-                        QStringLiteral("Could not start pkexec — is a polkit agent running?"));
+                    emit completed(id, false, QStringLiteral("Could not start %1 — %2")
+                                                 .arg(launcher.name, launcher.agentHint));
                     p->deleteLater();
                     if (proc_ == p) proc_ = nullptr;
                     activeId_.clear();
@@ -114,11 +79,11 @@ QString PolkitRunner::start(const QString &id, const QStringList &args) {
             });
 
     QStringList full;
-    full << a.binary << args; // pkexec <fixed binary> <validated args...>
-    p->start(pkexecPath(), full);
+    full << a.binary << args; // <launcher> <fixed binary> <validated args...>
+    p->start(launcher.path, full);
     if (p->state() == QProcess::NotRunning) {
         // start() failed synchronously; errorOccurred already reported it.
-        return QStringLiteral("Failed to launch pkexec.");
+        return QStringLiteral("Failed to launch %1.").arg(launcher.name);
     }
     return {};
 }

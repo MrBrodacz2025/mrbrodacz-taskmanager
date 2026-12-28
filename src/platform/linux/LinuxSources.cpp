@@ -18,6 +18,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStorageInfo>
 #include <QThread>
 #include <QVariant>
@@ -834,6 +835,59 @@ void LinuxNotificationSource::post(const Notification &note) {
                                   {QStringLiteral("desktop-entry"), QStringLiteral("com.mrbrodacz.TaskManager")}},
                       8000});
     QDBusConnection::sessionBus().send(msg);
+}
+
+namespace {
+
+// Package-name shaped token: no path separators, no leading dash (option smuggling), limited
+// charset. Anything else cannot reach the package manager as an argument.
+bool isPackageName(const QString &s) {
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9._+][-A-Za-z0-9._+]*$"));
+    return re.match(s).hasMatch();
+}
+
+} // namespace
+
+// pkexec executes the binary directly rather than through a shell, so each entry states the
+// exact argument shape it accepts. The two package operations name dnf because that is the
+// tool the installed-package page already drives; when a distro without it is supported, the
+// answer changes here and nowhere else.
+QVector<PrivilegedAction> LinuxElevationSource::defaultActions() {
+    return {
+        {QStringLiteral("gpu.power.limit"), QStringLiteral("/usr/bin/nvidia-smi"),
+         QStringLiteral("Set the GPU power limit"),
+         [](const QStringList &a) {
+             // exactly: -pl <integer>
+             return a.size() == 2 && a.at(0) == QLatin1String("-pl")
+                    && QRegularExpression(QStringLiteral("^[0-9]+$")).match(a.at(1)).hasMatch();
+         }},
+        {QStringLiteral("dnf.upgrade.security"), QStringLiteral("/usr/bin/dnf"),
+         QStringLiteral("Install security updates"),
+         [](const QStringList &a) {
+             if (a.isEmpty() || a.at(0) != QLatin1String("upgrade")) return false;
+             for (int i = 1; i < a.size(); ++i)
+                 if (a.at(i) != QLatin1String("--security") && !isPackageName(a.at(i)))
+                     return false;
+             return true;
+         }},
+        {QStringLiteral("dnf.remove"), QStringLiteral("/usr/bin/dnf"),
+         QStringLiteral("Remove packages"),
+         [](const QStringList &a) {
+             if (a.size() < 2 || a.at(0) != QLatin1String("remove")) return false;
+             for (int i = 1; i < a.size(); ++i)
+                 if (!isPackageName(a.at(i))) return false;
+             return true;
+         }},
+    };
+}
+
+ElevationLauncher LinuxElevationSource::launcher() {
+    // polkit's prompt helper. The fallback path is for a host where /usr/bin is not in the
+    // environment PATH the app inherited, which happens when it is started from a desktop file.
+    const QString found = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
+    return {QStringLiteral("pkexec"),
+            found.isEmpty() ? QStringLiteral("/usr/bin/pkexec") : found,
+            QStringLiteral("is a polkit agent running?")};
 }
 
 } // namespace platform

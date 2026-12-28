@@ -29,6 +29,7 @@ public:
         GpuTelemetry,
         ProcessTelemetry,
         NotificationDelivery,
+        PrivilegedExecution,
     };
 
     // Created on first use and kept for the life of the process: the sources hold
@@ -47,6 +48,7 @@ public:
     IGpuSource *gpu() const { return gpu_.get(); }
     IProcessSource *process() const { return process_.get(); }
     INotificationSource *notification() const { return notification_.get(); }
+    IElevationSource *elevation() const { return elevation_.get(); }
 
     // "linux" today; the empty string means no backend was compiled in, which the
     // About page shows so a screenshot can never be mistaken for a real reading.
@@ -68,6 +70,7 @@ private:
     std::unique_ptr<IGpuSource> gpu_;
     std::unique_ptr<IProcessSource> process_;
     std::unique_ptr<INotificationSource> notification_;
+    std::unique_ptr<IElevationSource> elevation_;
     QString osId_;
 };
 

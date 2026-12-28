@@ -13,6 +13,7 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <functional>
 #include <optional>
 
 namespace platform {
@@ -241,6 +242,26 @@ struct Notification {
     QString title;
     QString body;
     int urgency = 1;
+};
+
+// One operation the app may ask the system to run with elevated rights: the absolute
+// binary plus the argument shape the platform is prepared to pass through it. Nothing here
+// is a shell string, so an argument can never smuggle a second command, and `valid` belongs
+// to the action rather than the caller — a caller cannot widen it with different arguments.
+struct PrivilegedAction {
+    QString id;          // stable key callers use, e.g. "gpu.power.limit"
+    QString binary;      // absolute path, e.g. "/usr/bin/nvidia-smi"
+    QString description; // purpose the platform shows when it asks for the password
+    std::function<bool(const QStringList &)> valid;
+};
+
+// How this platform asks a person for elevation. `name` is what an error message calls the
+// program, `path` is what gets executed, and `agentHint` finishes the sentence about what to
+// check when the prompt never appeared — a detail only the platform can know.
+struct ElevationLauncher {
+    QString name;
+    QString path;
+    QString agentHint;
 };
 
 } // namespace platform
