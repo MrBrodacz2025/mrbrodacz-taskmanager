@@ -26,7 +26,7 @@ Flickable {
 
         PageHeader {
             title: qsTr("Dashboard")
-            subtitle: "%1 · %2".arg(App.hostname(), App.prettyName())
+            subtitle: "%1 · %2".arg(App.hostname()).arg(App.prettyName())
             actionsData: [refreshCombo, searchField]
         }
 
