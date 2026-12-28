@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=MrBrodacz Task Manager
+Name[pl]=Menedżer zadań MrBrodacz
+GenericName=System Monitor
+GenericName[pl]=Monitor systemu
+Comment=Native Qt6/Kirigami task and system manager for KDE Plasma on Wayland
+Comment[pl]=Natywny menedżer zadań i monitor systemu (Qt6/Kirigami) dla KDE Plasma na Wayland
+Exec=mrbrodacz-taskmanager
+Icon=com.mrbrodacz.TaskManager
+Terminal=false
+Categories=System;Monitor;Qt;
+Keywords=task;manager;monitor;cpu;gpu;ram;processy;system;
+StartupNotify=true
+DBusActivatable=false

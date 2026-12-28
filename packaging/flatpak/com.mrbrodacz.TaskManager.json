@@ -1,0 +1,37 @@
+{
+    "app-id": "com.mrbrodacz.TaskManager",
+    "runtime": "org.kde.Platform",
+    "runtime-version": "6.8",
+    "sdk": "org.kde.Sdk",
+    "command": "mrbrodacz-taskmanager",
+    "x-limitations": [
+        "FLATPAK IS LIMITED BY DESIGN for system monitors — read docs/BUILDING.md before distributing.",
+        "Process list: without 'devel' (tainted) flatpak runs in its own PID namespace, so only sandbox processes are visible.",
+        "NVML/GPU telemetry: /dev/nvidia* and libnvidia-ml are not exposed into the sandbox; GPU columns will honestly show '—'.",
+        "Sensors: /sys/class/hwmon requires host:ro; temperatures of NVMe/mainboard become readable, fan PWM may still be blocked.",
+        "systemd/logind/journalctl: --socket=session-bus (tainted) exposes the user bus; SYSTEM units and system journal are unreachable from a user session.",
+        "Autostart editing inside the sandbox writes to the flatpak config dir (~/.var/app/...), not the host ~/.config/autostart.",
+        "Recommendation: prefer the native RPM/dnf build for full functionality."
+    ],
+    "finish-args": [
+        "--socket=wayland",
+        "--socket=fallback-x11",
+        "--device=dri",
+        "--share=ipc",
+        "--socket=session-bus",
+        "--filesystem=host:ro",
+        "--filesystem=xdg-config/autostart:create",
+        "--allow=devel"
+    ],
+    "modules": [
+        {
+            "name": "mrbrodacz-taskmanager",
+            "buildsystem": "cmake-ninja",
+            "builddir": true,
+            "config-opts": [ "-DCMAKE_BUILD_TYPE=Release" ],
+            "sources": [
+                { "type": "dir", "path": "../.." }
+            ]
+        }
+    ]
+}

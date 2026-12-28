@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#181B21"/>
+      <stop offset="1" stop-color="#0B0D10"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#FF7800"/>
+      <stop offset="1" stop-color="#FFA24D"/>
+    </linearGradient>
+    <linearGradient id="gauge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2ECC71"/>
+      <stop offset="0.55" stop-color="#F1C40F"/>
+      <stop offset="1" stop-color="#FF7800"/>
+    </linearGradient>
+  </defs>
+
+  <!-- rounded tile -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)" stroke="#2A2F3A" stroke-width="2"/>
+
+  <!-- gauge arc -->
+  <path d="M 26 74 A 38 38 0 1 1 102 74" fill="none" stroke="#2A2F3A" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 26 74 A 38 38 0 0 1 64 36" fill="none" stroke="url(#gauge)" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- needle -->
+  <line x1="64" y1="74" x2="88" y2="47" stroke="url(#accent)" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="64" cy="74" r="7" fill="#F5F5F5"/>
+  <circle cx="64" cy="74" r="3" fill="#181B21"/>
+
+  <!-- task bars -->
+  <rect x="30" y="88" width="12" height="18" rx="3" fill="#FF7800" opacity="0.9"/>
+  <rect x="48" y="84" width="12" height="22" rx="3" fill="#FFA24D" opacity="0.85"/>
+  <rect x="66" y="90" width="12" height="16" rx="3" fill="#9298A3" opacity="0.7"/>
+  <rect x="84" y="86" width="12" height="20" rx="3" fill="#F5F5F5" opacity="0.35"/>
+</svg>
