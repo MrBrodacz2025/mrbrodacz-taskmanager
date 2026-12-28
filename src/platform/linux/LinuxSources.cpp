@@ -8,6 +8,7 @@
 #include <QSet>
 
 #include <QDBusConnection>
+#include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusVariant>
@@ -17,6 +18,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QThread>
 #include <QVariant>
 
@@ -237,6 +239,21 @@ std::optional<quint64> LinuxDiskSource::usedBytesFor(const QString &mountPoint) 
     if (statvfs(mountPoint.toLocal8Bit().constData(), &st) != 0 || st.f_blocks == 0)
         return std::nullopt;
     return (st.f_blocks - st.f_bfree) * quint64(st.f_frsize);
+}
+
+QVector<UserFilesystem> LinuxDiskSource::userFilesystems() {
+    // Only real user-visible filesystems: no squash images, no tmpfs of the OS.
+    static const QSet<QString> ephemeral = {QStringLiteral("squashfs"), QStringLiteral("tmpfs"),
+                                            QStringLiteral("devtmpfs"), QStringLiteral("overlay")};
+    QVector<UserFilesystem> out;
+    for (const auto &fs : QStorageInfo::mountedVolumes()) {
+        if (!fs.isValid() || fs.isReadOnly() || fs.bytesTotal() <= 0) continue;
+        if (ephemeral.contains(QString::fromUtf8(fs.fileSystemType()))) continue;
+        const QString path = fs.rootPath();
+        if (!path.startsWith(QLatin1Char('/')) || path.contains(QLatin1String("/snap/"))) continue;
+        out.append(UserFilesystem{path, quint64(fs.bytesTotal()), quint64(fs.bytesAvailable())});
+    }
+    return out;
 }
 
 namespace {
@@ -794,6 +811,29 @@ QVariantMap LinuxProcessSource::readExtras(int pid) {
     for (auto it = raw.constBegin(); it != raw.constEnd(); ++it) env.insert(it.key(), it.value());
     out.insert(QStringLiteral("environ"), env);
     return out;
+}
+
+bool LinuxNotificationSource::serverPresent() {
+    QDBusInterface server(QStringLiteral("org.freedesktop.Notifications"),
+                          QStringLiteral("/org/freedesktop/Notifications"),
+                          QStringLiteral("org.freedesktop.Notifications"),
+                          QDBusConnection::sessionBus());
+    return server.isValid();
+}
+
+void LinuxNotificationSource::post(const Notification &note) {
+    // The freedesktop Notify call: the app name and icon are what the notification daemon
+    // shows, and the desktop-entry hint is how the click finds the application. Urgency 2 is
+    // the critical level, which is the only one a daemon may show without a sound.
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    msg.setArguments({QStringLiteral("MrBrodacz Task Manager"), quint32(0),
+                      QStringLiteral("utilities-system-monitor"), note.title, note.body, QStringList(),
+                      QVariantMap{{QStringLiteral("urgency"), note.urgency},
+                                  {QStringLiteral("desktop-entry"), QStringLiteral("com.mrbrodacz.TaskManager")}},
+                      8000});
+    QDBusConnection::sessionBus().send(msg);
 }
 
 } // namespace platform

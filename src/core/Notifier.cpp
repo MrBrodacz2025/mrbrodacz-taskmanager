@@ -6,12 +6,10 @@
 #include "core/MemCollector.h"
 #include "core/SensorsCollector.h"
 #include "core/SystemMonitor.h"
+#include "platform/Platform.h"
+#include "platform/TelemetrySources.h"
 
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusMessage>
 #include <QDateTime>
-#include <QStorageInfo>
 
 // Thresholds are stored in °C; the message follows the display unit.
 static QString fmtTemp(SettingsController *s, double celsius) {
@@ -22,28 +20,20 @@ static QString fmtTemp(SettingsController *s, double celsius) {
 
 Notifier::Notifier(SystemMonitor *monitor, SettingsController *settings, QObject *parent)
     : QObject(parent), monitor_(monitor), settings_(settings) {
+    const platform::Platform &os = platform::Platform::get();
+    notifications_ = os.notification();
+    disk_ = os.disk();
     connect(monitor_, &SystemMonitor::ticked, this, &Notifier::evaluate);
 }
 
 // One notification per category, never more often than the configured cooldown.
 void Notifier::notify(const QString &tag, const QString &title, const QString &body, int urgency) {
+    if (!notifications_) return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const qint64 cooldownMs = qint64(settings_->notifyCooldownSec()) * 1000;
     if (now - lastSentMs_.value(tag, 0) < cooldownMs) return;
     lastSentMs_.insert(tag, now);
-    send(title, body, urgency);
-}
-
-void Notifier::send(const QString &title, const QString &body, int urgency) {
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
-        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
-    msg.setArguments({QStringLiteral("MrBrodacz Task Manager"), quint32(0),
-                      QStringLiteral("utilities-system-monitor"), title, body, QStringList(),
-                      QVariantMap{{QStringLiteral("urgency"), urgency},
-                                  {QStringLiteral("desktop-entry"), QStringLiteral("com.mrbrodacz.TaskManager")}},
-                      8000});
-    QDBusConnection::sessionBus().send(msg);
+    notifications_->post(platform::Notification{title, body, urgency});
 }
 
 // Live values only — the test message doubles as proof the thresholds would fire.
@@ -56,13 +46,9 @@ QString Notifier::testNotify() {
         body += QStringLiteral(", ") + fmtTemp(settings_, cpuTemp);
     body += QStringLiteral(", ") + tr("RAM %1 %").arg(mem, 0, 'f', 0);
 
-    QDBusInterface server(QStringLiteral("org.freedesktop.Notifications"),
-                          QStringLiteral("/org/freedesktop/Notifications"),
-                          QStringLiteral("org.freedesktop.Notifications"),
-                          QDBusConnection::sessionBus());
-    if (!server.isValid())
+    if (!notifications_ || !notifications_->serverPresent())
         return tr("No notification server is running on this session.");
-    send(tr("Test notification"), body, 0);
+    notifications_->post(platform::Notification{tr("Test notification"), body, 0});
     return QString();
 }
 
@@ -112,22 +98,16 @@ void Notifier::evaluate() {
     }
 }
 
-// Only real user-visible filesystems: no squash images, no tmpfs of the OS.
+// Which mounts count as storage is the platform's answer; this is only the threshold.
 void Notifier::evaluateDisk() {
+    if (!disk_) return;
     const int threshold = settings_->diskFreeThreshold();
-    for (const auto &fs : QStorageInfo::mountedVolumes()) {
-        if (!fs.isValid() || fs.isReadOnly() || fs.bytesTotal() <= 0) continue;
-        const QString type = QString::fromUtf8(fs.fileSystemType());
-        if (type == QLatin1String("squashfs") || type == QLatin1String("tmpfs")
-            || type == QLatin1String("devtmpfs") || type == QLatin1String("overlay"))
-            continue;
-        const QString path = fs.rootPath();
-        if (!path.startsWith(QLatin1Char('/')) || path.contains(QLatin1String("/snap/"))) continue;
-        const double freePct = 100.0 * double(fs.bytesAvailable()) / double(fs.bytesTotal());
+    for (const auto &fs : disk_->userFilesystems()) {
+        const double freePct = 100.0 * double(fs.availBytes) / double(fs.totalBytes);
         if (freePct >= threshold) continue;
-        const qint64 freeGiB = fs.bytesAvailable() / (1024LL * 1024 * 1024);
-        notify(QStringLiteral("disk-") + path, tr("Low disk space"),
+        const qint64 freeGiB = fs.availBytes / (1024LL * 1024 * 1024);
+        notify(QStringLiteral("disk-") + fs.path, tr("Low disk space"),
                tr("%1 has %2 % free (%3 GiB), under the %4 % limit.")
-                   .arg(path).arg(freePct, 0, 'f', 1).arg(freeGiB).arg(threshold), 2);
+                   .arg(fs.path).arg(freePct, 0, 'f', 1).arg(freeGiB).arg(threshold), 2);
     }
 }

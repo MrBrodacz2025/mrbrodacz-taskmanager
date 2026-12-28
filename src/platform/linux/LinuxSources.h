@@ -33,6 +33,7 @@ public:
     QVector<DiskCounters> readCounters() override;
     DiskIdentity identity(const QString &name) override;
     std::optional<quint64> usedBytesFor(const QString &mountPoint) override;
+    QVector<UserFilesystem> userFilesystems() override;
 
 private:
     DiskIdentity readIdentity(const QString &name);
@@ -81,6 +82,12 @@ public:
     QString setPriority(int pid, int niceValue) override;
     QString setAffinity(int pid, const QString &cpuList) override;
     QVariantMap readExtras(int pid) override;
+};
+
+class LinuxNotificationSource : public INotificationSource {
+public:
+    bool serverPresent() override;
+    void post(const Notification &note) override;
 };
 
 } // namespace platform

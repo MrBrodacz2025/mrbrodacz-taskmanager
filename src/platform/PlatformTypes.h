@@ -225,4 +225,22 @@ struct ProcessTableSample {
     quint64 memoryTotalKb = 0;
 };
 
+// A filesystem worth watching for free space. Which mounts qualify is a platform question
+// — a compressed image, a ram disk or an overlay cannot run out of space in any way the user
+// could act on — so the backend filters them and hands over only what a person would call
+// a drive. `path` is what the message names.
+struct UserFilesystem {
+    QString path;
+    quint64 totalBytes = 0;
+    quint64 availBytes = 0;
+};
+
+// One desktop notification. `urgency` is the freedesktop scale (0 low, 1 normal,
+// 2 critical); a backend whose toolkit names severities differently maps it locally.
+struct Notification {
+    QString title;
+    QString body;
+    int urgency = 1;
+};
+
 } // namespace platform

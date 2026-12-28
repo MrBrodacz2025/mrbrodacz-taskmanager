@@ -54,6 +54,11 @@ public:
     // Bytes in use on the filesystem mounted there, nullopt when the path cannot be
     // asked — which the UI renders as "size unknown", never as an empty disk.
     virtual std::optional<quint64> usedBytesFor(const QString &mountPoint) = 0;
+
+    // Mounted filesystems a person would recognise as storage, for the low-space warning.
+    // Read-only volumes and the kinds that cannot fill up belong to the backend's filter,
+    // not to the caller's threshold logic.
+    virtual QVector<UserFilesystem> userFilesystems() = 0;
 };
 
 class INetSource {
@@ -139,6 +144,20 @@ public:
     // Which variables are worth showing is the model's decision, so the backend hands over
     // everything it can see and names nothing.
     virtual QVariantMap readExtras(int pid) = 0;
+};
+
+// The desktop's notification mechanism, whatever it is. The caller decides what to say and
+// how urgent it is; the app id, the icon name and the timeout are the platform's own identity
+// and belong to the backend.
+class INotificationSource {
+public:
+    virtual ~INotificationSource() = default;
+
+    // Would anything actually display this? The settings page's test button answers with a
+    // reason instead of posting into nowhere.
+    virtual bool serverPresent() = 0;
+
+    virtual void post(const Notification &note) = 0;
 };
 
 } // namespace platform

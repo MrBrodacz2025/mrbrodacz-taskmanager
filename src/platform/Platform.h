@@ -28,6 +28,7 @@ public:
         SystemTelemetry,
         GpuTelemetry,
         ProcessTelemetry,
+        NotificationDelivery,
     };
 
     // Created on first use and kept for the life of the process: the sources hold
@@ -45,6 +46,7 @@ public:
     ISystemSource *system() const { return system_.get(); }
     IGpuSource *gpu() const { return gpu_.get(); }
     IProcessSource *process() const { return process_.get(); }
+    INotificationSource *notification() const { return notification_.get(); }
 
     // "linux" today; the empty string means no backend was compiled in, which the
     // About page shows so a screenshot can never be mistaken for a real reading.
@@ -65,6 +67,7 @@ private:
     std::unique_ptr<ISystemSource> system_;
     std::unique_ptr<IGpuSource> gpu_;
     std::unique_ptr<IProcessSource> process_;
+    std::unique_ptr<INotificationSource> notification_;
     QString osId_;
 };
 
