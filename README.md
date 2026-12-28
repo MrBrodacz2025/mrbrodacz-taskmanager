@@ -13,7 +13,7 @@ no fabricated values — every number comes from `/proc`, `/sys`, NVML, D-Bus or
 ![Platform](https://img.shields.io/badge/platform-Linux-blue)
 ![Release](https://img.shields.io/github/v/release/MrBrodacz2025/mrbrodacz-taskmanager?label=release)
 
-![App dashboard preview](docs/assets/banner.png)
+![App dashboard preview](docs/assets/banner.jpg)
 
 </div>
 
