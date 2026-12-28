@@ -217,7 +217,7 @@ AppImage and the source tarball, and publishes them as a [Release](../../release
 | 1 | Fedora: RPM, unit tests, headless UI smoke test in CI | ✅ done |
 | 2 | Debian/Ubuntu: DEB with the real Kirigami 6 package names | ✅ done |
 | 3 | AppImage for every other distribution | ✅ done |
-| 4 | **Platform layer** (`IPlatformBackend`) separating `src/core/` from Linux | 🚧 in design |
+| 4 | **Platform layer** (`src/platform/`) separating `src/core/` from Linux | 🚧 CPU + memory migrated |
 | 5 | **Windows backend**: processes (EnumProcesses/PSAPI), CPU (GetSystemTimes), RAM (GlobalMemoryStatusEx), disks (PDH), network (GetIfTable2), services (SCM), event log (EVT), autostart (registry), NVML (`nvml.dll` is native on Windows) | 🚧 planned |
 | 6 | **macOS backend**: sysctl, libproc, IOKit | 💭 idea |
 
@@ -237,6 +237,22 @@ are measured rather than assumed:
 Shipping an `.exe` before that work exists would give you an application that opens
 with empty pages. I would rather not call that "works on Windows". Step 4 is where the
 port starts.
+
+**The seam that step 4 opened.** `src/platform/` now sits between the collectors and the
+operating system:
+
+- `PlatformTypes.h` — plain value structs (`CpuTicks`, `MemoryCounters`, `CoreClocks`, …)
+  with every field optional, so a platform that cannot measure something publishes "—"
+  instead of a zero it never read.
+- `TelemetrySources.h` — small per-capability interfaces (`ICpuSource`, `IMemorySource`)
+  rather than one backend object with a method for everything.
+- `Platform.cpp` — picks the backend once at startup. `linux/LinuxSources.cpp` is built
+  only when `CMAKE_SYSTEM_NAME` is Linux; a platform with no backend gets null sources
+  and every panel reports itself unavailable instead of crashing.
+
+`CpuCollector` and `MemCollector` are already written against it, which is what proves the
+shape before the harder ones (D-Bus models, process control) move across. Adding a Windows
+backend means adding `src/platform/windows/`, not editing a collector.
 
 ---
 

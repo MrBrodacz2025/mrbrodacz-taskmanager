@@ -1,13 +1,14 @@
 #include "CpuCollector.h"
-#include "Parsers.h"
-#include "Sysfs.h"
 
-#include <QDir>
+#include "platform/Platform.h"
+#include "platform/TelemetrySources.h"
+
 #include <QDateTime>
-#include <QThread>
 #include <QSysInfo>
+#include <QThread>
 
-CpuCollector::CpuCollector(QObject *parent) : QObject(parent) {
+CpuCollector::CpuCollector(platform::ICpuSource *source, QObject *parent)
+    : QObject(parent), source_(source) {
     cores_ = int(QThread::idealThreadCount());
     if (cores_ <= 0) cores_ = 1;
     collectDetails();
@@ -17,38 +18,16 @@ void CpuCollector::collectDetails() {
     QVariantMap d;
     d.insert(QStringLiteral("arch"), QSysInfo::currentCpuArchitecture());
 
-    QString model, flags;
-    for (const auto &line : sysfs::lines(sysfs::read(QStringLiteral("/proc/cpuinfo")))) {
-        if (model.isEmpty() && line.startsWith(QStringLiteral("model name")))
-            model = line.section(QLatin1Char(':'), 1).trimmed();
-        if (flags.isEmpty() && line.startsWith(QStringLiteral("flags")))
-            flags = line;
-        if (!model.isEmpty() && !flags.isEmpty()) break;
+    if (source_) {
+        const platform::CpuIdentity id = source_->identity();
+        d.insert(QStringLiteral("model"), id.model);
+        d.insert(QStringLiteral("virt"), id.virtualization);
+        const int perCore = id.threadsPerCore < 1 ? 1 : id.threadsPerCore;
+        d.insert(QStringLiteral("threadsPerCore"), perCore);
+        d.insert(QStringLiteral("physCores"), cores_ / perCore);
+        if (id.l3KiB > 0) d.insert(QStringLiteral("l3Kib"), id.l3KiB);
+        if (id.baseMHz > 0) d.insert(QStringLiteral("baseMhz"), id.baseMHz);
     }
-    d.insert(QStringLiteral("model"), model);
-    d.insert(QStringLiteral("virt"),
-             flags.contains(QStringLiteral(" vmx ")) || flags.contains(QStringLiteral(" svm ")));
-
-    // SMT threads per core from cpu0 sibling list ("0,8" or "0-7")
-    const QString sib = sysfs::readText(QStringLiteral("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list"));
-    int perCore = 0;
-    for (const QString &part : sib.split(QLatin1Char(','))) {
-        const auto r = part.split(QLatin1Char('-'));
-        perCore += r.size() == 2 ? r.at(1).toInt() - r.at(0).toInt() + 1 : 1;
-    }
-    if (perCore < 1) perCore = 1;
-    d.insert(QStringLiteral("threadsPerCore"), perCore);
-    d.insert(QStringLiteral("physCores"), cores_ / perCore);
-
-    QString l3 = sysfs::readText(QStringLiteral("/sys/devices/system/cpu/cpu0/cache/index3/size"));
-    bool ok = false;
-    int kib = 0;
-    if (l3.endsWith(QLatin1Char('K'))) kib = l3.chopped(1).toInt(&ok);
-    else if (l3.endsWith(QLatin1Char('M'))) kib = l3.chopped(1).toInt(&ok) * 1024;
-    if (ok && kib > 0) d.insert(QStringLiteral("l3Kib"), kib);
-
-    const double baseKhz = sysfs::readNumber(QStringLiteral("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency")).value_or(0);
-    if (baseKhz > 0) d.insert(QStringLiteral("baseMhz"), baseKhz / 1000.0);
 
     details_ = d;
 }
@@ -61,47 +40,39 @@ void CpuCollector::setWindowSeconds(int s) {
 }
 
 void CpuCollector::refresh() {
-    const auto stat = sysfs::read(QStringLiteral("/proc/stat"));
-    if (stat.isEmpty()) return;
+    if (!source_) return;
+
+    platform::CpuLoadSample sample;
+    if (!source_->readLoad(sample)) return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
-    double totalBusy = 0, totalAll = 0;
-    QVariantList perCore;
-    int coreCount = 0;
-
-    for (const auto &line : stat.split('\n')) {
-        const auto t = parsers::parseCpuLine(QByteArrayView(line));
-        if (!t) continue;
-        const QString key = QString::fromLatin1(line.mid(3, line.indexOf(' ') - 3));
-        const bool isAggregate = key.isEmpty();
-        const quint64 busy = t->busy(), all = t->total();
-
-        double pct = 0.0;
-        if (!first_) {
-            const quint64 dB = busy - prevBusy_.value(key, busy);
-            const quint64 dA = all - prevTotal_.value(key, all);
-            pct = dA > 0 ? 100.0 * double(dB) / double(dA) : 0.0;
-        }
-        prevBusy_.insert(key, busy);
-        prevTotal_.insert(key, all);
-
-        if (isAggregate) {
-            totalBusy = pct;
-        } else {
-            perCore.append(pct);
-            ++coreCount;
-        }
-    }
+    // Percentages are always a difference between two reads of the same counter;
+    // a counter the OS never moved reports 0, an absent baseline reports nothing.
+    auto delta = [](const platform::CpuTicks &cur, const platform::CpuTicks &prev) {
+        const quint64 busy = cur.busy() - prev.busy();
+        const quint64 all = cur.total() - prev.total();
+        return all > 0 ? 100.0 * double(busy) / double(all) : 0.0;
+    };
 
     if (first_) {
         first_ = false;
+        prevAggregate_ = sample.aggregate;
+        prevCore_ = sample.cores;
         return; // no baseline yet — report nothing fabricated
     }
 
-    if (coreHist_.size() < coreCount)
-        coreHist_.resize(coreCount);
+    const double totalBusy = delta(sample.aggregate, prevAggregate_);
+    QVariantList perCore;
+    for (int i = 0; i < sample.cores.size(); ++i)
+        perCore.append(delta(sample.cores.at(i), i < prevCore_.size() ? prevCore_.at(i)
+                                                                     : platform::CpuTicks()));
+    prevAggregate_ = sample.aggregate;
+    prevCore_ = sample.cores;
+
+    if (coreHist_.size() < perCore.size())
+        coreHist_.resize(perCore.size());
     const int winMs = windowSeconds_ * 1000;
-    for (int i = 0; i < coreCount; ++i) {
+    for (int i = 0; i < perCore.size(); ++i) {
         coreHist_[i].setWindowMs(winMs);
         coreHist_[i].push(now, perCore.at(i).toDouble());
     }
@@ -117,26 +88,21 @@ void CpuCollector::refresh() {
     history_.push(now, usage_);
     emit usageHistoryChanged();
 
-    const auto la = parsers::parseLoadAvg(QByteArrayView(sysfs::read(QStringLiteral("/proc/loadavg"))));
-    if (la && (la->l1 != load1_ || la->l5 != load5_ || la->l15 != load15_)) {
-        load1_ = la->l1; load5_ = la->l5; load15_ = la->l15;
+    platform::LoadAverage la;
+    if (source_->readLoadAverage(la) &&
+        (la.l1 != load1_ || la.l5 != load5_ || la.l15 != load15_)) {
+        load1_ = la.l1; load5_ = la.l5; load15_ = la.l15;
         emit loadChanged();
     }
 
-    // Average current scaling frequency across cores (skips offline CPUs).
-    // sysfs reports kHz — convert to MHz.
+    // Average current frequency across the cores that report one, skipping offline
+    // CPUs; the maximum is truncated per core before averaging, as the previous
+    // sysfs walk did, so a 4597 MHz part does not publish 4597.4.
     double sum = 0; int n = 0, maxSum = 0, maxN = 0;
-    const QDir cpuDir(QStringLiteral("/sys/devices/system/cpu"));
-    for (const auto &d : cpuDir.entryList({QStringLiteral("cpu[0-9]*"), QStringLiteral("cpu[0-9][0-9]*")}, QDir::Dirs)) {
-        const QString base = cpuDir.filePath(d) + QStringLiteral("/cpufreq/");
-        if (const auto cur = sysfs::readNumber(base + QStringLiteral("scaling_cur_freq"))) {
-            sum += *cur / 1000.0; ++n;
-        } else if (const auto cur = sysfs::readNumber(base + QStringLiteral("cpuinfo_cur_freq"))) {
-            sum += *cur / 1000.0; ++n;
-        }
-        if (const auto mx = sysfs::readNumber(base + QStringLiteral("cpuinfo_max_freq"))) {
-            maxSum += int(*mx / 1000.0); ++maxN;
-        }
+    for (const auto &clocks : source_->readClocks()) {
+        if (!clocks) continue;
+        if (clocks->currentMHz) { sum += *clocks->currentMHz; ++n; }
+        if (clocks->maxMHz) { maxSum += int(*clocks->maxMHz); ++maxN; }
     }
     if (n > 0 && qAbs(sum / n - freqMhz_) > 1.0) {
         freqMhz_ = sum / n;

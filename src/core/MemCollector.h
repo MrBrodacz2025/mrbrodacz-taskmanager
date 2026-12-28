@@ -1,8 +1,13 @@
 #pragma once
 
 #include "Series.h"
+#include "platform/PlatformTypes.h"
 #include <QObject>
 #include <QVariant>
+
+namespace platform {
+class IMemorySource;
+}
 
 class MemCollector : public QObject {
     Q_OBJECT
@@ -22,7 +27,9 @@ class MemCollector : public QObject {
     Q_PROPERTY(QVariantList swapHistory READ swapHistory NOTIFY historyChanged)
 
 public:
-    explicit MemCollector(QObject *parent = nullptr) : QObject(parent) {}
+    // Owned by platform::Platform; null on an operating system without a backend.
+    explicit MemCollector(platform::IMemorySource *source, QObject *parent = nullptr)
+        : QObject(parent), source_(source) {}
     double usagePercent() const { return usagePct_; }
 
 public slots:
@@ -55,5 +62,6 @@ private:
     quint64 buffers_ = 0, shared_ = 0, zramTotal_ = 0, zramUsed_ = 0;
     quint64 swapTotal_ = 0, swapUsed_ = 0;
     double usagePct_ = 0, swapPct_ = 0;
+    platform::IMemorySource *source_;
     Series hist_, swapHist_;
 };

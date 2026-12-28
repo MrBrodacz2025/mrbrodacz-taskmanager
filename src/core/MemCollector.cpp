@@ -1,6 +1,6 @@
 #include "MemCollector.h"
-#include "Parsers.h"
-#include "Sysfs.h"
+
+#include "platform/TelemetrySources.h"
 
 #include <QDateTime>
 
@@ -11,28 +11,27 @@ void MemCollector::setWindowSeconds(int s) {
 }
 
 void MemCollector::refresh() {
-    const auto info = parsers::parseMeminfo(sysfs::read(QStringLiteral("/proc/meminfo")));
-    if (info.isEmpty()) return;
+    if (!source_) return;
 
-    total_ = info.value(QStringLiteral("MemTotal"));
-    available_ = info.value(QStringLiteral("MemAvailable"));
-    cached_ = info.value(QStringLiteral("Cached")) + info.value(QStringLiteral("SReclaimable"));
-    buffers_ = info.value(QStringLiteral("Buffers"));
-    shared_ = info.value(QStringLiteral("Shmem"));
+    platform::MemoryCounters c;
+    if (!source_->readCounters(c) || !c.total) return;
 
-    // zram compressed-ram swap device, if present
-    zramTotal_ = quint64(sysfs::readText(QStringLiteral("/sys/block/zram0/disksize")).toULongLong());
-    zramUsed_ = 0;
-    if (zramTotal_ > 0) {
-        // mm_stat: orig_data_size compr_data_size same_merged mem_used_total ...
-        const auto cols = sysfs::readText(QStringLiteral("/sys/block/zram0/mm_stat")).simplified().split(QLatin1Char(' '));
-        if (cols.size() >= 4) zramUsed_ = cols.at(3).toULongLong();
-    }
+    total_ = *c.total;
+    available_ = c.available.value_or(0);
+    cached_ = c.cached.value_or(0);
+    buffers_ = c.buffers.value_or(0);
+    shared_ = c.shared.value_or(0);
+
+    // Compressed swap is a device, not a counter: absent means no such device exists.
+    const platform::CompressedSwap zram = source_->readCompressedSwap();
+    zramTotal_ = zram.totalBytes;
+    zramUsed_ = zram.usedBytes;
+
     used_ = total_ > available_ ? total_ - available_ : 0;
     usagePct_ = total_ ? 100.0 * double(used_) / double(total_) : 0.0;
 
-    swapTotal_ = info.value(QStringLiteral("SwapTotal"));
-    const quint64 swapFree = info.value(QStringLiteral("SwapFree"));
+    swapTotal_ = c.swapTotal.value_or(0);
+    const quint64 swapFree = c.swapFree.value_or(0);
     swapUsed_ = swapTotal_ > swapFree ? swapTotal_ - swapFree : 0;
     swapPct_ = swapTotal_ ? 100.0 * double(swapUsed_) / double(swapTotal_) : 0.0;
 

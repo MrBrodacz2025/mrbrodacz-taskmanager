@@ -2,6 +2,8 @@
 // Kept free of QObject/I/O so unit tests can feed them fixture bytes.
 #pragma once
 
+#include "platform/PlatformTypes.h"
+
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QHash>
@@ -13,13 +15,12 @@
 
 namespace parsers {
 
-struct CpuTimes {
-    quint64 user = 0, nice = 0, system = 0, idle = 0, iowait = 0,
-            irq = 0, softirq = 0, steal = 0, guest = 0, guestNice = 0;
-    quint64 total() const { return user + nice + system + idle + iowait + irq + softirq + steal; }
-    // guest time is already included in user/nice by the kernel; subtract to avoid double count.
-    quint64 busy() const { return total() - idle - iowait - guest - guestNice; }
-};
+// The shapes these parsers produce are the platform layer's value types, not a
+// private format detail: a backend converts whatever its OS reports into them, so a
+// fixture test of this text and a collector reading the live system agree field for
+// field by construction.
+using CpuTimes = platform::CpuTicks;
+using LoadAvg = platform::LoadAverage;
 
 // Line: cpu  2255 34 2290 226256 ...   or   cpu0 ...
 inline std::optional<CpuTimes> parseCpuLine(QByteArrayView line) {
@@ -34,7 +35,6 @@ inline std::optional<CpuTimes> parseCpuLine(QByteArrayView line) {
     return t;
 }
 
-struct LoadAvg { double l1 = 0, l5 = 0, l15 = 0; };
 inline std::optional<LoadAvg> parseLoadAvg(QByteArrayView line) {
     const auto parts = QByteArray(line).simplified().split(' ');
     if (parts.size() < 3) return std::nullopt;

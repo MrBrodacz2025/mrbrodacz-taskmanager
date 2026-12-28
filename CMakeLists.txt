@@ -38,7 +38,20 @@ qt_add_executable(mrbrodacz-taskmanager
     src/core/HistoryQueryModel.h     src/core/HistoryQueryModel.cpp
     src/core/PolkitRunner.h          src/core/PolkitRunner.cpp
     src/ui/LineChartItem.h           src/ui/LineChartItem.cpp
+    src/platform/Platform.h          src/platform/Platform.cpp
+    src/platform/PlatformTypes.h
+    src/platform/TelemetrySources.h
 )
+
+# One directory per operating system, selected at configure time: porting means adding
+# a backend here, never editing a collector. With no matching backend the app still
+# builds and runs, and every panel reports itself unavailable.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(mrbrodacz-taskmanager PRIVATE
+        src/platform/linux/LinuxSources.h
+        src/platform/linux/LinuxSources.cpp
+    )
+endif()
 
 target_include_directories(mrbrodacz-taskmanager PRIVATE src src/ui)
 target_compile_definitions(mrbrodacz-taskmanager PRIVATE MTM_VERSION="${PROJECT_VERSION}")

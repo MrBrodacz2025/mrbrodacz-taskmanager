@@ -1,8 +1,13 @@
 #pragma once
 
 #include "Series.h"
+#include "platform/PlatformTypes.h"
 #include <QObject>
 #include <QVariant>
+
+namespace platform {
+class ICpuSource;
+}
 
 class CpuCollector : public QObject {
     Q_OBJECT
@@ -20,7 +25,9 @@ class CpuCollector : public QObject {
     Q_PROPERTY(QVariantMap details READ details CONSTANT)
 
 public:
-    explicit CpuCollector(QObject *parent = nullptr);
+    // The source is owned by platform::Platform and may be null on an operating
+    // system without a backend, which leaves every reading unpublished.
+    explicit CpuCollector(platform::ICpuSource *source, QObject *parent = nullptr);
 
 public:
     double usage() const { return usage_; }
@@ -67,7 +74,9 @@ private:
     int windowSeconds_ = 60;   // shared window for aggregate + per-core series
     double load1_ = 0, load5_ = 0, load15_ = 0, freqMhz_ = 0, maxFreqMhz_ = 0;
     int cores_ = 0;
-    QHash<QString, quint64> prevBusy_, prevTotal_; // per "cpu" and "cpuN" keys
+    platform::ICpuSource *source_;
+    platform::CpuTicks prevAggregate_;
+    QVector<platform::CpuTicks> prevCore_; // index == logical CPU, as the source numbers them
     QVariantMap details_;
     bool first_ = true;
 };

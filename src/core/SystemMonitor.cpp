@@ -13,12 +13,19 @@
 
 #include <QTimer>
 
+#include "platform/Platform.h"
+
 SystemMonitor::SystemMonitor(QObject *parent) : QObject(parent) {
     // Collectors must stay on the GUI thread: QML binds to their notify
     // signals, which Qt forbids across threads. The heavy /proc walk inside
     // ProcessModel::refresh() is dispatched to a QtConcurrent thread instead.
-    cpu_ = new CpuCollector(this);
-    mem_ = new MemCollector(this);
+    //
+    // Where the numbers come from is a platform::Platform decision: a collector is
+    // handed the source for its capability, or nullptr when the running operating
+    // system has no backend, and it publishes nothing rather than a guess.
+    const platform::Platform &os = platform::Platform::get();
+    cpu_ = new CpuCollector(os.cpu(), this);
+    mem_ = new MemCollector(os.memory(), this);
     disk_ = new DiskCollector(this);
     net_ = new NetCollector(this);
     sensors_ = new SensorsCollector(this);
