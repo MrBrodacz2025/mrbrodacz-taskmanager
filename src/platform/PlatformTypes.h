@@ -7,6 +7,7 @@
 // measured — the rule the whole application follows for unavailable data.
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
@@ -15,6 +16,8 @@
 
 #include <functional>
 #include <optional>
+
+class QObject;
 
 namespace platform {
 
@@ -263,5 +266,56 @@ struct ElevationLauncher {
     QString path;
     QString agentHint;
 };
+
+// A unit as the service manager lists it. The state fields carry the manager's own words
+// ("active", "reloading", "dead", "failed"), which the table keys its colouring, sorting and
+// filters on; a backend whose service controller speaks a different vocabulary maps to it here
+// so the model has one set of strings to compare against.
+struct ServiceUnit {
+    QString name;
+    QString description;
+    QString loadState;
+    QString activeState;
+    QString subState;
+    QString objectPath;
+};
+
+// A unit file the manager would start at boot. Which files qualify — installed rather than
+// generated, a real service rather than a template needing an instance — is the manager's
+// question, so the backend answers it and the model only shows the name and `state`.
+struct ServiceCandidate {
+    QString name;
+    QString state;
+};
+
+// Everything the list needs about each unit in one reply: the loaded units, the boot state of
+// every unit file by name (for the column, including units that are not loaded), the
+// boot-enabled candidates, and `error` — the message to show instead of a table.
+struct ServiceListing {
+    QVector<ServiceUnit> units;
+    QHash<QString, QString> fileStates;
+    QVector<ServiceCandidate> bootCandidates;
+    QString error;
+};
+
+// Per-unit numbers for the running services. `memoryBytes` is -1 when the manager does not
+// account for the unit at all, and `startedUs` is wall-clock microseconds, 0 when unknown.
+struct ServiceCounters {
+    qint64 pid = 0;
+    qint64 memoryBytes = -1;
+    qint64 startedUs = 0;
+};
+
+// The static side of a unit, read when one is selected.
+struct ServiceUnitInfo {
+    QString fragment;
+    QString loadState;
+    QString following;
+    std::optional<QString> unitFileState;
+};
+
+// What the app can ask a unit to do. Every value exists on any service manager worth the
+// name; the backend decides which call and which arguments express it.
+enum class UnitAction { Start, Stop, Restart, Enable, Disable };
 
 } // namespace platform

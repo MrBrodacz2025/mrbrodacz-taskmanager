@@ -1,5 +1,6 @@
 #include "LinuxSources.h"
 
+#include "core/DBusRows.h"
 #include "core/Parsers.h"
 #include "core/Sysfs.h"
 
@@ -11,10 +12,13 @@
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QList>
 #include <QMutex>
 #include <QProcess>
 #include <QRegularExpression>
@@ -31,6 +35,8 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+#include <memory>
 
 namespace platform {
 
@@ -888,6 +894,211 @@ ElevationLauncher LinuxElevationSource::launcher() {
     return {QStringLiteral("pkexec"),
             found.isEmpty() ? QStringLiteral("/usr/bin/pkexec") : found,
             QStringLiteral("is a polkit agent running?")};
+}
+
+namespace {
+
+const QString systemdService = QStringLiteral("org.freedesktop.systemd1");
+const QString systemdManagerPath = QStringLiteral("/org/freedesktop/systemd1");
+const QString dbusProperties = QStringLiteral("org.freedesktop.DBus.Properties");
+
+QDBusConnection busForScope(const QString &scope) {
+    return scope == QLatin1String("system") ? QDBusConnection::systemBus()
+                                           : QDBusConnection::sessionBus();
+}
+
+// systemd 262 exposes MainPID/MemoryCurrent/ExecMainStartTimestamp on the Service interface
+// and FragmentPath on Unit. GetAll answers with an untyped a{sv} inside a variant: reading
+// reply().arguments().first() yields a raw QDBusArgument whose toMap() is silently empty, so
+// the reply is demarshalled as QVariantMap (6.12: 371 properties vs 0).
+QVariantMap propertyReply(const QDBusPendingCall &call) {
+    const QDBusPendingReply<QVariantMap> rep = call;
+    return rep.isValid() ? rep.value() : QVariantMap();
+}
+
+} // namespace
+
+void LinuxServiceSource::requestListing(QObject *owner, const QString &scope, const ListingReady &ready) {
+    const auto bus = busForScope(scope);
+    if (!bus.isConnected()) {
+        ready(ServiceListing{{}, {}, {}, QStringLiteral("D-Bus %1 bus unavailable").arg(scope)});
+        return;
+    }
+    registerSystemdRowTypes();
+    QDBusInterface manager(systemdService, systemdManagerPath,
+                           QStringLiteral("org.freedesktop.systemd1.Manager"), bus);
+    const QDBusPendingReply<QList<SystemdUnitRow>> unitsReply =
+        manager.asyncCall(QStringLiteral("ListUnits"));
+    const QDBusPendingReply<QList<SystemdUnitFileRow>> filesReply =
+        manager.asyncCall(QStringLiteral("ListUnitFiles"));
+
+    // One table out of two replies: the loaded units, and the boot state of every unit file —
+    // ListUnits only answers with loaded units, so a stopped service is found in the second one.
+    auto listing = std::make_shared<ServiceListing>();
+    auto arrived = std::make_shared<int>(0);
+    auto finish = [listing, arrived, ready]() {
+        if (++(*arrived) < 2) return;
+        ready(*listing);
+    };
+
+    auto *unitsWatcher = new QDBusPendingCallWatcher(unitsReply, owner);
+    QObject::connect(unitsWatcher, &QDBusPendingCallWatcher::finished, owner,
+                     [unitsWatcher, unitsReply, listing, finish]() {
+        if (unitsWatcher->isError()) {
+            listing->error = unitsWatcher->error().message();
+        } else {
+            for (const auto &row : unitsReply.value()) {
+                ServiceUnit u;
+                u.name = row.name;
+                u.description = row.description;
+                u.loadState = row.load;
+                u.activeState = row.active;
+                u.subState = row.sub;
+                u.objectPath = row.objectPath.path();
+                listing->units.append(u);
+            }
+        }
+        unitsWatcher->deleteLater();
+        finish();
+    });
+
+    auto *filesWatcher = new QDBusPendingCallWatcher(filesReply, owner);
+    QObject::connect(filesWatcher, &QDBusPendingCallWatcher::finished, owner,
+                     [filesWatcher, filesReply, listing, finish]() {
+        if (!filesWatcher->isError()) {
+            for (const auto &row : filesReply.value())
+                listing->fileStates.insert(QFileInfo(row.path).fileName(), row.state);
+            // Derived from the map rather than the rows: the same unit file can be listed twice
+            // (its /usr and /etc copies), and only the state the manager reports last counts.
+            // A template unit needs an instance to start, so it is listed but never offered.
+            for (auto it = listing->fileStates.constBegin(); it != listing->fileStates.constEnd(); ++it) {
+                const QString &state = it.value();
+                if (state != QLatin1String("enabled") && state != QLatin1String("enabled-runtime")) continue;
+                if (!it.key().endsWith(QLatin1String(".service"))) continue;
+                if (it.key().contains(QLatin1Char('@'))) continue;
+                listing->bootCandidates.append({it.key(), state});
+            }
+        }
+        filesWatcher->deleteLater();
+        finish(); // unit-file info is optional — the join must not stall on it
+    });
+}
+
+void LinuxServiceSource::requestCounters(QObject *owner, const QString &scope,
+                                         const QString &objectPath, const CountersReady &ready) {
+    if (objectPath.isEmpty()) { ready(std::nullopt); return; }
+    QDBusInterface props(systemdService, objectPath, dbusProperties, busForScope(scope));
+    auto *watcher = new QDBusPendingCallWatcher(
+        props.asyncCall(QStringLiteral("GetAll"), QStringLiteral("org.freedesktop.systemd1.Service")),
+        owner);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, owner, [watcher, ready]() {
+        if (!watcher->isError()) {
+            const QVariantMap m = propertyReply(*watcher);
+            ServiceCounters c;
+            c.pid = qint64(m.value(QStringLiteral("MainPID")).toULongLong());
+            // An unaccounted unit answers with a value near the 64-bit maximum, which is not a
+            // size anyone would want to see in a memory column.
+            const qint64 mem = qint64(m.value(QStringLiteral("MemoryCurrent")).toULongLong());
+            c.memoryBytes = (mem > 0 && mem < (1LL << 60)) ? mem : -1;
+            c.startedUs = qint64(m.value(QStringLiteral("ExecMainStartTimestamp")).toULongLong());
+            ready(c);
+        } else {
+            ready(std::nullopt);
+        }
+        watcher->deleteLater();
+    });
+}
+
+void LinuxServiceSource::requestUnitInfo(QObject *owner, const QString &scope,
+                                         const QString &objectPath, const UnitInfoReady &ready) {
+    if (objectPath.isEmpty()) { ready(std::nullopt); return; }
+    QDBusInterface props(systemdService, objectPath, dbusProperties, busForScope(scope));
+    auto *watcher = new QDBusPendingCallWatcher(
+        props.asyncCall(QStringLiteral("GetAll"), QStringLiteral("org.freedesktop.systemd1.Unit")),
+        owner);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, owner, [watcher, ready]() {
+        if (!watcher->isError()) {
+            const QVariantMap m = propertyReply(*watcher);
+            ServiceUnitInfo info;
+            info.fragment = m.value(QStringLiteral("FragmentPath")).toString();
+            info.loadState = m.value(QStringLiteral("LoadState")).toString();
+            info.following = m.value(QStringLiteral("Following")).toString();
+            // Absent for a unit the manager never resolved against a file, which the panel
+            // then leaves at the state the listing reported.
+            if (m.contains(QStringLiteral("UnitFileState")))
+                info.unitFileState = m.value(QStringLiteral("UnitFileState")).toString();
+            ready(info);
+        } else {
+            ready(std::nullopt);
+        }
+        watcher->deleteLater();
+    });
+}
+
+void LinuxServiceSource::runAction(QObject *owner, const QString &scope, UnitAction action,
+                                   const QString &unitName, const ActionReady &ready) {
+    QString method;
+    QVariantList args;
+    QString succeeded;
+    switch (action) {
+    case UnitAction::Start:
+        // StartUnit, StopUnit and RestartUnit are all (name, mode); omitting the mode makes
+        // systemd reject the call with "Invalid arguments 's'".
+        method = QStringLiteral("StartUnit");
+        args = {unitName, QStringLiteral("replace")};
+        succeeded = QStringLiteral("StartUnit %1").arg(unitName);
+        break;
+    case UnitAction::Stop:
+        method = QStringLiteral("StopUnit");
+        args = {unitName, QStringLiteral("replace")};
+        succeeded = QStringLiteral("StopUnit %1").arg(unitName);
+        break;
+    case UnitAction::Restart:
+        method = QStringLiteral("RestartUnit");
+        args = {unitName, QStringLiteral("replace")};
+        succeeded = QStringLiteral("RestartUnit %1").arg(unitName);
+        break;
+    case UnitAction::Enable:
+        // EnableUnitFiles(as,b,b) / DisableUnitFiles(as,b) take an *array* of units, and the
+        // flags are "no runtime-only change" plus "carry out the symlinks now".
+        method = QStringLiteral("EnableUnitFiles");
+        args = {QStringList{unitName}, false, true};
+        succeeded = QStringLiteral("Enabled %1").arg(unitName);
+        break;
+    case UnitAction::Disable:
+        method = QStringLiteral("DisableUnitFiles");
+        args = {QStringList{unitName}, false};
+        succeeded = QStringLiteral("Disabled %1").arg(unitName);
+        break;
+    }
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(systemdService, systemdManagerPath,
+                                                      QStringLiteral("org.freedesktop.systemd1.Manager"),
+                                                      method);
+    msg.setArguments(args);
+    auto *watcher = new QDBusPendingCallWatcher(busForScope(scope).asyncCall(msg), owner);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, owner,
+                     [watcher, ready, method, unitName, succeeded]() {
+                        // The manager's own error text is the useful part: it carries the polkit
+                        // denial, the dependency cycle, or the missing unit.
+                        if (watcher->isError())
+                            ready(false, QStringLiteral("%1 %2: %3")
+                                    .arg(method, unitName, watcher->error().message()));
+                        else
+                            ready(true, succeeded);
+                        watcher->deleteLater();
+                     });
+}
+
+QStringList LinuxServiceSource::criticalUnitHints() {
+    // Stopping these would take the desktop, the network or the session down.
+    return {
+        QStringLiteral("NetworkManager"), QStringLiteral("systemd-logind"),
+        QStringLiteral("systemd-"), QStringLiteral("dbus"), QStringLiteral("polkit"),
+        QStringLiteral("sddm"), QStringLiteral("gdm"), QStringLiteral("plasma"),
+        QStringLiteral("sshd"), QStringLiteral("firewalld"), QStringLiteral("udev"),
+        QStringLiteral("ModemManager"), QStringLiteral("display-manager"),
+    };
 }
 
 } // namespace platform

@@ -1,31 +1,14 @@
 #include "ServiceModel.h"
 
-#include "DBusRows.h"
+#include "platform/Platform.h"
+#include "platform/TelemetrySources.h"
 
-#include <QDBusArgument>
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusMessage>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
-#include <QDBusVariant>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QSet>
 
 #include <algorithm>
-#include <memory>
-
-// systemd 262 exposes MainPID/MemoryCurrent/ExecMainStartTimestamp on the
-// Service interface and FragmentPath on Unit. GetAll answers with an untyped a{sv}
-// inside a variant: reading reply().arguments().first() yields a raw QDBusArgument
-// whose toMap() is silently empty, so the reply is demarshalled as QVariantMap (6.12:
-// 371 properties vs 0).
-static QVariantMap replyToMap(const QDBusPendingCall &call) {
-    const QDBusPendingReply<QVariantMap> rep = call;
-    return rep.isValid() ? rep.value() : QVariantMap();
-}
-
+#include <optional>
 
 static int stateRank(const QString &active) {
     if (active == QLatin1String("active")) return 0;
@@ -35,21 +18,10 @@ static int stateRank(const QString &active) {
     return 4; // failed
 }
 
-// Stopping these would take the desktop, the network or the session down.
-static const QStringList criticalHints = {
-    QStringLiteral("NetworkManager"), QStringLiteral("systemd-logind"),
-    QStringLiteral("systemd-"), QStringLiteral("dbus"), QStringLiteral("polkit"),
-    QStringLiteral("sddm"), QStringLiteral("gdm"), QStringLiteral("plasma"),
-    QStringLiteral("sshd"), QStringLiteral("firewalld"), QStringLiteral("udev"),
-    QStringLiteral("ModemManager"), QStringLiteral("display-manager"),
-};
-
-static QDBusConnection busFor(const QString &scope) {
-    return scope == QLatin1String("system") ? QDBusConnection::systemBus()
-                                            : QDBusConnection::sessionBus();
-}
-
 ServiceModel::ServiceModel(QObject *parent) : QAbstractListModel(parent) {
+    services_ = platform::Platform::get().service();
+    // Which unit must not be stopped quietly is the manager's list, read once.
+    if (services_) criticalHints_ = services_->criticalUnitHints();
     connect(&timer_, &QTimer::timeout, this, &ServiceModel::refresh);
 }
 
@@ -208,11 +180,11 @@ void ServiceModel::setAutoRefreshMs(int ms) {
 }
 
 // --- listing -----------------------------------------------------------------
-// systemd garbage-collects a service as soon as nothing references it, and
-// ListUnits only answers with loaded units. Without this a service stopped from
-// the page would disappear from the table and could never be started again.
+// A manager garbage-collects a service as soon as nothing references it, and its unit list
+// only answers with loaded units. Without this a service stopped from the page would disappear
+// from the table and could never be started again.
 void ServiceModel::appendMissingServices(QVector<Unit> &next, const QSet<QString> &present,
-                                         const QHash<QString, QString> &fileStates) {
+                                         const platform::ServiceListing &listing) {
     for (auto it = remembered_.constBegin(); it != remembered_.constEnd(); ++it) {
         if (present.contains(it.key())) continue;
         Unit u = it.value();
@@ -223,72 +195,61 @@ void ServiceModel::appendMissingServices(QVector<Unit> &next, const QSet<QString
         u.pid = 0;
         u.memory = -1;
         u.startedUs = 0;
-        u.unitFile = fileStates.value(u.name);
+        u.unitFile = listing.fileStates.value(u.name);
         next.append(u);
     }
-    // Installed and enabled, but never loaded in this session.
-    for (auto it = fileStates.constBegin(); it != fileStates.constEnd(); ++it) {
-        const QString &st = it.value();
-        if (st != QLatin1String("enabled") && st != QLatin1String("enabled-runtime")) continue;
-        if (!it.key().endsWith(QLatin1String(".service"))) continue;
-        if (it.key().contains(QLatin1Char('@'))) continue;   // template needs an instance
-        if (present.contains(it.key()) || remembered_.contains(it.key())) continue;
+    // Installed and enabled, but never loaded in this session. Which unit files count as
+    // boot-startable services is the manager's answer, not a comparison made here.
+    for (const auto &candidate : listing.bootCandidates) {
+        if (present.contains(candidate.name) || remembered_.contains(candidate.name)) continue;
         Unit u;
-        u.name = it.key();
+        u.name = candidate.name;
         u.type = QStringLiteral("service");
         u.active = QStringLiteral("inactive");
         u.sub = QStringLiteral("dead");
-        u.unitFile = st;
+        u.unitFile = candidate.state;
         next.append(u);
     }
 }
 
 void ServiceModel::refresh() {
-    if (busy_) return;   // never stack D-Bus round trips
-    const auto bus = busFor(scope_);
-    if (!bus.isConnected()) {
-        lastError_ = QStringLiteral("D-Bus %1 bus unavailable").arg(scope_);
+    if (busy_) return;   // never stack round trips
+    if (!services_) {
+        lastError_ = QStringLiteral("Service management is unavailable on this platform.");
         emit operationFinished(false, lastError_);
         return;
     }
     setBusy(true);
 
-    registerSystemdRowTypes();
-    QDBusInterface mgr(QStringLiteral("org.freedesktop.systemd1"),
-                       QStringLiteral("/org/freedesktop/systemd1"),
-                       QStringLiteral("org.freedesktop.systemd1.Manager"), bus);
-    const QDBusPendingReply<QList<SystemdUnitRow>> listReply = mgr.asyncCall(QStringLiteral("ListUnits"));
-    const QDBusPendingReply<QList<SystemdUnitFileRow>> filesReply = mgr.asyncCall(QStringLiteral("ListUnitFiles"));
-    auto *listWatcher = new QDBusPendingCallWatcher(listReply, this);
-    auto *filesWatcher = new QDBusPendingCallWatcher(filesReply, this);
-
-    struct JoinCtx { int arrived = 0; QString scope; QList<SystemdUnitRow> units; };
-    auto state = std::make_shared<QHash<QString, QString>>();
-    auto ctx = std::make_shared<JoinCtx>();
-    ctx->scope = scope_;
-    auto apply = [this, state, ctx]() {
-        if (++ctx->arrived < 2) return;
+    const QString scope = scope_;
+    services_->requestListing(this, scope, [this, scope](const platform::ServiceListing &listing) {
+        if (!listing.error.isEmpty()) {
+            lastError_ = listing.error;
+            emit operationFinished(false, lastError_);
+            setBusy(false);
+            return;
+        }
         QVector<Unit> next;
-        next.reserve(ctx->units.size());
+        next.reserve(listing.units.size());
         QSet<QString> present;
-        for (const auto &row : ctx->units) {
+        for (const auto &row : listing.units) {
             Unit u;
             u.name = row.name;
             u.description = row.description;
-            u.load = row.load;
-            u.active = row.active;
-            u.sub = row.sub;
-            u.objectPath = row.objectPath.path();
+            u.load = row.loadState;
+            u.active = row.activeState;
+            u.sub = row.subState;
+            u.objectPath = row.objectPath;
             u.type = QFileInfo(u.name).suffix();
-            u.unitFile = state->value(QFileInfo(u.name).fileName());
+            u.unitFile = listing.fileStates.value(QFileInfo(u.name).fileName());
             next.append(u);
             if (u.type == QLatin1String("service")) {
                 present.insert(u.name);
                 remembered_.insert(u.name, u);
             }
         }
-        if (ctx->scope != scope_) remembered_.clear();
-        appendMissingServices(next, present, *state);
+        if (scope != scope_) remembered_.clear();
+        appendMissingServices(next, present, listing);
         std::sort(next.begin(), next.end(), [](const Unit &a, const Unit &b) { return a.name < b.name; });
         beginResetModel();
         units_ = next;
@@ -299,26 +260,6 @@ void ServiceModel::refresh() {
         emit detailsChanged();
         setBusy(false);
         enrich();
-    };
-
-    connect(listWatcher, &QDBusPendingCallWatcher::finished, this,
-            [this, apply, listWatcher, listReply, ctx]() {
-        if (listWatcher->isError()) {
-            lastError_ = listWatcher->error().message();
-            emit operationFinished(false, lastError_);
-            setBusy(false);
-            return;
-        }
-        ctx->units = listReply.value();
-        apply();
-    });
-    connect(filesWatcher, &QDBusPendingCallWatcher::finished, this,
-            [apply, state, filesWatcher, filesReply]() {
-        if (!filesWatcher->isError()) {
-            for (const auto &row : filesReply.value())
-                state->insert(QFileInfo(row.path).fileName(), row.state);
-        }
-        apply(); // unit-file info is optional — the join must not stall on it
     });
 }
 
@@ -344,18 +285,13 @@ void ServiceModel::enrichNext() {
         if (s >= units_.size()) continue;
         const QString path = units_.at(s).objectPath;
         if (path.isEmpty()) continue;
-        QDBusInterface props(QStringLiteral("org.freedesktop.systemd1"), path,
-                             QStringLiteral("org.freedesktop.DBus.Properties"), busFor(scope_));
-        auto *w = new QDBusPendingCallWatcher(
-            props.asyncCall(QStringLiteral("GetAll"), QStringLiteral("org.freedesktop.systemd1.Service")), this);
-        connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, s, path]() {
-            if (!w->isError() && s < units_.size() && units_.at(s).objectPath == path) {
-                const QVariantMap m = replyToMap(*w);
+        services_->requestCounters(this, scope_, path,
+                                   [this, s, path](std::optional<platform::ServiceCounters> counters) {
+            if (counters && s < units_.size() && units_.at(s).objectPath == path) {
                 Unit &u = units_[s];
-                u.pid = m.value(QStringLiteral("MainPID")).toULongLong();
-                const qint64 mem = qint64(m.value(QStringLiteral("MemoryCurrent")).toULongLong());
-                u.memory = (mem > 0 && mem < (1LL << 60)) ? mem : -1;
-                u.startedUs = qint64(m.value(QStringLiteral("ExecMainStartTimestamp")).toULongLong());
+                u.pid = counters->pid;
+                u.memory = counters->memoryBytes;
+                u.startedUs = counters->startedUs;
                 if (const int v = srcToView_.value(s, -1); v >= 0)
                     emit dataChanged(index(v), index(v), {PidRole, MemoryRole, UptimeRole});
                 // The details panel is a snapshot taken at selection time; without this
@@ -369,7 +305,6 @@ void ServiceModel::enrichNext() {
                     emit detailsChanged();
                 }
             }
-            w->deleteLater();
             enrichNext();
         });
         ++inflight;
@@ -377,88 +312,34 @@ void ServiceModel::enrichNext() {
 }
 
 // --- actions -----------------------------------------------------------------
-void ServiceModel::op(const QString &method, int index, const QVariantList &extra) {
+// The manager's call, its arguments and the line that describes the outcome all belong to it;
+// this only guards the row, shows the busy state, and refreshes once the work is reported.
+bool ServiceModel::dispatch(platform::UnitAction action, int index) {
     const int s = src(index);
-    if (s < 0) return;
+    if (s < 0) return false;
+    if (!services_) {
+        lastError_ = QStringLiteral("Service management is unavailable on this platform.");
+        emit operationFinished(false, lastError_);
+        return false;
+    }
     const QString name = units_.at(s).name;
     setBusy(true);
-
-    QVariantList callArgs;
-    callArgs << name;
-    for (const auto &a : extra) callArgs << a;
-    // StartUnit, StopUnit, RestartUnit and TryRestartUnit are all (name, mode);
-    // omitting the mode makes systemd reject the call with "Invalid arguments 's'".
-    if (method.endsWith(QLatin1String("Unit")))
-        callArgs << QStringLiteral("replace");
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.systemd1"), QStringLiteral("/org/freedesktop/systemd1"),
-        QStringLiteral("org.freedesktop.systemd1.Manager"), method);
-    msg.setArguments(callArgs);
-
-    auto *watcher = new QDBusPendingCallWatcher(busFor(scope_).asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, name, method]() {
+    services_->runAction(this, scope_, action, name, [this](bool ok, const QString &message) {
         setBusy(false);
-        if (watcher->isError()) {
-            lastError_ = watcher->error().message();
-            emit operationFinished(false, QStringLiteral("%1 %2: %3").arg(method, name, lastError_));
-        } else {
-            emit operationFinished(true, QStringLiteral("%1 %2").arg(method, name));
-            refresh();
-        }
+        if (!ok) lastError_ = message;
+        emit operationFinished(ok, message);
+        if (ok) refresh();
     });
+    return true;
 }
 
-QString ServiceModel::start(int i)   { op(QStringLiteral("StartUnit"), i); return {}; }
-QString ServiceModel::stop(int i)    { op(QStringLiteral("StopUnit"), i); return {}; }
-QString ServiceModel::restart(int i) { op(QStringLiteral("RestartUnit"), i); return {}; }
-
-// EnableUnitFiles(as,b,b) / DisableUnitFiles(as,b) take an *array* of units.
-QString ServiceModel::enable(int i) {
-    const int s = src(i);
-    if (s < 0) return QStringLiteral("Invalid row");
-    const QString name = units_.at(s).name;
-    setBusy(true);
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.systemd1"), QStringLiteral("/org/freedesktop/systemd1"),
-        QStringLiteral("org.freedesktop.systemd1.Manager"), QStringLiteral("EnableUnitFiles"));
-    msg.setArguments({QStringList{name}, false, true});
-    auto *w = new QDBusPendingCallWatcher(busFor(scope_).asyncCall(msg), this);
-    connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, name]() {
-        setBusy(false);
-        if (w->isError()) {
-            lastError_ = w->error().message();
-            emit operationFinished(false, QStringLiteral("EnableUnitFiles %1: %2").arg(name, lastError_));
-        } else {
-            emit operationFinished(true, QStringLiteral("Enabled %1").arg(name));
-            refresh();
-        }
-    });
-    return {};
-}
-
-QString ServiceModel::disable(int i) {
-    const int s = src(i);
-    if (s < 0) return QStringLiteral("Invalid row");
-    const QString name = units_.at(s).name;
-    setBusy(true);
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.systemd1"), QStringLiteral("/org/freedesktop/systemd1"),
-        QStringLiteral("org.freedesktop.systemd1.Manager"), QStringLiteral("DisableUnitFiles"));
-    msg.setArguments({QStringList{name}, false});
-    auto *w = new QDBusPendingCallWatcher(busFor(scope_).asyncCall(msg), this);
-    connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, name]() {
-        setBusy(false);
-        if (w->isError()) {
-            lastError_ = w->error().message();
-            emit operationFinished(false, QStringLiteral("DisableUnitFiles %1: %2").arg(name, lastError_));
-        } else {
-            emit operationFinished(true, QStringLiteral("Disabled %1").arg(name));
-            refresh();
-        }
-    });
-    return {};
-}
+// start/stop/restart answer through operationFinished and have nothing to say about a bad row;
+// enable/disable are called from dialogs that display the returned string.
+QString ServiceModel::start(int i)    { dispatch(platform::UnitAction::Start, i); return {}; }
+QString ServiceModel::stop(int i)     { dispatch(platform::UnitAction::Stop, i); return {}; }
+QString ServiceModel::restart(int i)  { dispatch(platform::UnitAction::Restart, i); return {}; }
+QString ServiceModel::enable(int i)   { return dispatch(platform::UnitAction::Enable, i) ? QString() : QStringLiteral("Invalid row"); }
+QString ServiceModel::disable(int i)  { return dispatch(platform::UnitAction::Disable, i) ? QString() : QStringLiteral("Invalid row"); }
 
 // --- details -----------------------------------------------------------------
 void ServiceModel::loadDetails(int index) {
@@ -485,22 +366,17 @@ void ServiceModel::loadDetails(int index) {
     details_ = d;
     emit detailsChanged();
 
-    if (u.objectPath.isEmpty()) return;
-    QDBusInterface props(QStringLiteral("org.freedesktop.systemd1"), u.objectPath,
-                         QStringLiteral("org.freedesktop.DBus.Properties"), busFor(scope_));
-    auto *w = new QDBusPendingCallWatcher(
-        props.asyncCall(QStringLiteral("GetAll"), QStringLiteral("org.freedesktop.systemd1.Unit")), this);
-    connect(w, &QDBusPendingCallWatcher::finished, this, [this, w, name = u.name]() {
-        if (!w->isError() && details_.value(QStringLiteral("name")).toString() == name) {
-            const QVariantMap m = replyToMap(*w);
-            details_.insert(QStringLiteral("fragment"), m.value(QStringLiteral("FragmentPath")).toString());
-            details_.insert(QStringLiteral("load"), m.value(QStringLiteral("LoadState")).toString());
-            details_.insert(QStringLiteral("followed"), m.value(QStringLiteral("Following")).toString());
-            if (m.contains(QStringLiteral("UnitFileState")))
-                details_.insert(QStringLiteral("unitFile"), m.value(QStringLiteral("UnitFileState")).toString());
+    if (u.objectPath.isEmpty() || !services_) return;
+    services_->requestUnitInfo(this, scope_, u.objectPath,
+                               [this, name = u.name](std::optional<platform::ServiceUnitInfo> info) {
+        if (info && details_.value(QStringLiteral("name")).toString() == name) {
+            details_.insert(QStringLiteral("fragment"), info->fragment);
+            details_.insert(QStringLiteral("load"), info->loadState);
+            details_.insert(QStringLiteral("followed"), info->following);
+            if (info->unitFileState)
+                details_.insert(QStringLiteral("unitFile"), *info->unitFileState);
             emit detailsChanged();
         }
-        w->deleteLater();
     });
 }
 
@@ -540,7 +416,7 @@ bool ServiceModel::isCritical(int index) const {
     const int s = src(index);
     if (s < 0) return false;
     const QString name = units_.at(s).name;
-    return std::any_of(criticalHints.cbegin(), criticalHints.cend(),
+    return std::any_of(criticalHints_.cbegin(), criticalHints_.cend(),
                        [&name](const QString &hint) { return name.contains(hint, Qt::CaseInsensitive); });
 }
 

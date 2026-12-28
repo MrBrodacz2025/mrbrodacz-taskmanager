@@ -1,17 +1,26 @@
 #pragma once
 
+#include "platform/PlatformTypes.h"
+
 #include <QAbstractListModel>
 #include <QHash>
 #include <QSet>
 #include <QTimer>
 #include <QVariant>
 #include <QVariantMap>
+#include <QStringList>
 #include <QVector>
 
-// systemd units (user + system scope) over D-Bus. Start/stop/enable on the
-// system manager triggers polkit authentication through the desktop agent.
-// The heavy per-unit properties (PID, memory, start time) are fetched
-// asynchronously for running services only, so a refresh stays cheap.
+namespace platform { class IServiceSource; }
+
+// Service units, in the manager's own scopes ("system" and the user's own). Asking the system
+// manager to start or stop a unit is where the desktop's authorization prompt appears, on the
+// platforms that have one. The heavy per-unit numbers — process id, memory, start time — are
+// fetched asynchronously for running services only, so a refresh stays cheap, and the service
+// manager itself is spoken to through IServiceSource so nothing here names a bus.
+//
+// The class name and the state words it compares ("active", "failed") are the contract of that
+// interface rather than of one manager; a backend for another service controller maps to them.
 class ServiceModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QString scope READ scope WRITE setScope NOTIFY scopeChanged)
@@ -102,10 +111,14 @@ private:
     void setBusy(bool b);
     void enrich();
     void enrichNext();
-    void op(const QString &method, int index, const QVariantList &extra = {});
+    bool dispatch(platform::UnitAction action, int index);
     void appendMissingServices(QVector<Unit> &next, const QSet<QString> &present,
-                               const QHash<QString, QString> &fileStates);
+                               const platform::ServiceListing &listing);
 
+    // Null only where the platform has no service manager; the table then reports the
+    // unavailable state instead of an empty list of units.
+    platform::IServiceSource *services_ = nullptr;
+    QStringList criticalHints_;
     QVector<Unit> units_;
     QHash<QString, Unit> remembered_; // services seen in ListUnits this session
     QVector<int> view_;         // filtered + sorted indices into units_

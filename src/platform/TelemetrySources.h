@@ -178,4 +178,36 @@ public:
     virtual ElevationLauncher launcher() = 0;
 };
 
+// The list of system services and what can be done to them. The manager answers slowly enough
+// that a table of several hundred units must not block the GUI thread, so every read here is
+// asynchronous: the reply is delivered on the asking thread and never after `owner` is
+// destroyed, which lets a model pass itself. Whether a reply arrived is shown by the callback
+// running at all — a manager that cannot be reached reports it through ServiceListing::error.
+class IServiceSource {
+public:
+    virtual ~IServiceSource() = default;
+
+    using ListingReady = std::function<void(const ServiceListing &)>;
+    // nullopt when the unit answered nothing at all, which the table leaves at "—" rather
+    // than rewriting as a stopped service.
+    using CountersReady = std::function<void(std::optional<ServiceCounters>)>;
+    using UnitInfoReady = std::function<void(std::optional<ServiceUnitInfo>)>;
+    // `message` is the whole line for the operation log. Naming the manager's own calls in it
+    // is deliberate: it is what a person can paste into a shell to reproduce the failure.
+    using ActionReady = std::function<void(bool ok, const QString &message)>;
+
+    // `scope` is the model's word ("system" or "user"); which bus or API that is stays here.
+    virtual void requestListing(QObject *owner, const QString &scope, const ListingReady &) = 0;
+    virtual void requestCounters(QObject *owner, const QString &scope, const QString &objectPath,
+                                 const CountersReady &) = 0;
+    virtual void requestUnitInfo(QObject *owner, const QString &scope, const QString &objectPath,
+                                 const UnitInfoReady &) = 0;
+    virtual void runAction(QObject *owner, const QString &scope, UnitAction action,
+                           const QString &unitName, const ActionReady &) = 0;
+
+    // Unit-name fragments whose service must not be stopped quietly: the ones that would take
+    // the desktop, the network or this session down with them.
+    virtual QStringList criticalUnitHints() = 0;
+};
+
 } // namespace platform

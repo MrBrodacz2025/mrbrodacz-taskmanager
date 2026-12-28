@@ -96,4 +96,16 @@ public:
     ElevationLauncher launcher() override;
 };
 
+class LinuxServiceSource : public IServiceSource {
+public:
+    void requestListing(QObject *owner, const QString &scope, const ListingReady &) override;
+    void requestCounters(QObject *owner, const QString &scope, const QString &objectPath,
+                         const CountersReady &) override;
+    void requestUnitInfo(QObject *owner, const QString &scope, const QString &objectPath,
+                         const UnitInfoReady &) override;
+    void runAction(QObject *owner, const QString &scope, UnitAction action,
+                   const QString &unitName, const ActionReady &) override;
+    QStringList criticalUnitHints() override;
+};
+
 } // namespace platform

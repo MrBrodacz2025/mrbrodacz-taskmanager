@@ -21,6 +21,7 @@ Platform::Platform() {
     process_ = std::make_unique<LinuxProcessSource>();
     notification_ = std::make_unique<LinuxNotificationSource>();
     elevation_ = std::make_unique<LinuxElevationSource>();
+    service_ = std::make_unique<LinuxServiceSource>();
 #else
     // No backend for this operating system. The collectors keep their unavailable
     // state, so the application still starts and says so on screen.
@@ -47,6 +48,7 @@ bool Platform::has(Capability capability) const {
     case ProcessTelemetry: return process_ != nullptr;
     case NotificationDelivery: return notification_ != nullptr;
     case PrivilegedExecution: return elevation_ != nullptr;
+    case ServiceManagement: return service_ != nullptr;
     }
     return false;
 }
