@@ -31,7 +31,7 @@ All notable changes to this project are documented here. The format follows
   because the second parameter is a field width, leaving `%2` unsubstituted. The
   Dashboard, Memory and Hardware subtitles now chain `.arg()` calls.
 
-## [1.0.0] — 2026-12-27
+## 1.0.0 — 2026-12-27
 
 ### Added
 - First packaged release: **Dashboard**, **Processes** (kill, nice, affinity),
@@ -40,5 +40,4 @@ All notable changes to this project are documented here. The format follows
 - RPM packaging (`packaging/rpm/`), Flatpak manifest (`packaging/flatpak/`),
   `install.sh` / `uninstall.sh`, and the Polish translation catalog.
 
-[1.1.0]: ../../compare/v1.0.0...v1.1.0
-[1.0.0]: ../../releases/tag/v1.0.0
+[1.1.0]: ../../releases/tag/v1.1.0

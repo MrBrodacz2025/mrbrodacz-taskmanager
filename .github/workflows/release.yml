@@ -205,7 +205,7 @@ jobs:
             https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
           # The graphics stack and X11 come from the host: bundling a driver-side ABI
-          # is how an AppImage breaks on someone else's GPU.
+          # is how an AppImage breaks on a machine with a different GPU.
           ./linuxdeploy.AppImage \
             --appdir="$PWD/AppDir" \
             --desktop-file="$PWD/AppDir/usr/share/applications/com.mrbrodacz.TaskManager.desktop" \
@@ -214,9 +214,18 @@ jobs:
             --exclude-library 'libOpenGL*' --exclude-library 'libGLX*' \
             --exclude-library 'libGLdispatch*' --exclude-library 'libX11*' \
             --exclude-library 'libxcb*' --exclude-library 'libwayland-*' \
-            --plugin qt --output appimage
+            --plugin qt --output dir
+          # Pack with a locally fetched runtime: appimagetool downloads it at pack
+          # time, and that download is the step most likely to fail on a runner.
+          curl -fsSL -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          curl -fsSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ./appimagetool.AppImage --runtime-file "$PWD/runtime-x86_64" \
+            AppDir "mrbrodacz-taskmanager-$VERSION-x86_64.AppImage"
           mkdir -p out
-          mv ./*.AppImage "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage"
+          mv "mrbrodacz-taskmanager-$VERSION-x86_64.AppImage" out/
           ls -la out/
 
       - uses: actions/upload-artifact@v4
@@ -236,17 +245,19 @@ jobs:
       image: debian:trixie
     env:
       DEBIAN_FRONTEND: noninteractive
-      QT_QPA_PLATFORM: offscreen
+      QT_QPA_PLATFORM: xcb
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
       - name: Install base graphics libraries only
         # No qt6-*, no kf6-*, no qml6-module-* — this is the "random other
-        # distribution" case an AppImage exists to serve.
+        # distribution" case an AppImage exists to serve. Xvfb stands in for the
+        # user's display server; the bundle carries no offscreen plugin.
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            file libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig libfreetype6 \
-            libdbus-1-3 libxkbcommon0 ca-certificates
+            file xvfb libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig \
+            libfreetype6 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb1 xcb-util-cursor ca-certificates
           echo "Qt packages installed: $(dpkg -l | grep -c 'libqt6\|qml6-module' || true)"
 
       - uses: actions/download-artifact@v4
@@ -259,9 +270,9 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           chmod +x "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage"
-          HOME=/tmp/fresh QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 \
+          HOME=/tmp/fresh QT_QPA_PLATFORM=xcb QT_ASSUME_STDERR_HAS_CONSOLE=1 \
             MTM_SMOKE_PAGES=1 MTM_SHOT=/tmp/ai.png MTM_SHOT_PAGE=2 \
-            MTM_SHOT_DELAY=6000 timeout -k 5 120 \
+            MTM_SHOT_DELAY=8000 xvfb-run -a timeout -k 5 150 \
             "out/mrbrodacz-taskmanager-$VERSION-x86_64.AppImage" 2>&1 | tee smoke.log
           grep -q "MTM_SHOT /tmp/ai.png -> saved" smoke.log
           ! grep -qiE "is not defined|Error:|was not found|module .* is not installed" smoke.log

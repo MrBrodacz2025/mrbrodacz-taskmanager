@@ -60,9 +60,11 @@ Grab the file for your distribution from [Releases](../../releases):
 | Arch, Gentoo, NixOS, anything else | `*.AppImage` | `chmod +x`, run it — nothing is installed |
 | Any distribution, from source | `*.tar.xz` | see [Building from source](#building-from-source) |
 
-The RPM and DEB are built on Fedora 45 and Debian 13 "trixie". Both are verified
-before publishing: the packaged binary is extracted, started headless, and every
-page is instantiated — a release never ships an artifact that was not run.
+The RPM and DEB are built on Fedora 45 and Debian 13 "trixie". Every artifact is
+executed before it is published: the packaged binary is installed in a clean container,
+started headless, and all 21 pages are instantiated. The AppImage is additionally run on
+a Fedora system with **zero Qt or KDE packages installed**, because a portable bundle
+that only works where its build dependencies happen to live is not portable.
 
 **Requirements:** a Linux desktop (KDE Plasma, GNOME, Hyprland, …), Wayland or X11,
 Qt 6 ≥ 6.5 and Kirigami 6 at runtime. Tested on Fedora 45 + Plasma 6 + Qt 6.12.
