@@ -229,3 +229,10 @@ QString AppController::cpuBrand() const {
     }
     return cached;
 }
+
+// Native names come from the locale database, so a new catalog needs no UI change.
+QString AppController::languageName(const QString &code) const {
+    const QLocale loc(code);
+    if (loc.language() == QLocale::C) return code.toUpper();
+    return loc.nativeLanguageName();
+}

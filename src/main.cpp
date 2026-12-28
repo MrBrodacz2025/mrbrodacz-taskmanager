@@ -13,6 +13,8 @@
 #include "core/PolkitRunner.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QDirIterator>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -94,26 +96,50 @@ int main(int argc, char *argv[]) {
                      [&app, themeDark, settings] { applyAppPalette(app, themeDark(), QColor(settings->accentColor())); });
 
     // --- translations (built only when qt6-linguist was present) -------------
-    QString lang = settings->language();
-    if (lang == QLatin1String("system"))
-        lang = QLocale::system().language() == QLocale::Polish ? QStringLiteral("pl")
-                                                               : QStringLiteral("en");
-    auto *translator = new QTranslator(&app);
-    static const QStringList candidates = {
-        QStringLiteral(":/i18n/mrbrodacz-taskmanager_pl.qm"),
-        QStringLiteral(":/i18n/qt/mrbrodacz-taskmanager_pl.qm"),
-        QStringLiteral(":/i18n/qm/mrbrodacz-taskmanager_pl.qm"),
-        QStringLiteral(":/qt/translations/mrbrodacz-taskmanager_pl.qm"),
-        QStringLiteral("mrbrodacz-taskmanager_pl"),
-        QStringLiteral("/usr/share/mrbrodacz-taskmanager/i18n/mrbrodacz-taskmanager_pl.qm"),
+    // Catalogs are discovered, never listed: dropping i18n/mrbrodacz-taskmanager_xx.ts
+    // into the tree is enough for the language to appear in Settings. English is the
+    // source language, so it needs no catalog and a missing one can never fail startup.
+    static const QStringList catalogDirs = {
+        QStringLiteral(":/i18n"),
+        QStringLiteral(":/qt/translations"),
+        QCoreApplication::applicationDirPath() + QStringLiteral("/i18n"),
+        QStringLiteral("/usr/share/mrbrodacz-taskmanager/i18n"),
     };
-    if (lang == QLatin1String("pl")) {
-        for (const auto &c : candidates)
-            if (translator->load(c)) { app.installTranslator(translator); break; }
-        // when no catalog is found the UI stays English — never fails to start
-        if (translator->isEmpty())
-            qInfo("Polish catalog not found in any candidate path — UI stays English");
+    static const QString catalogBase = QStringLiteral("mrbrodacz-taskmanager_");
+
+    QStringList available;
+    for (const auto &dir : catalogDirs) {
+        QDirIterator it(dir, {catalogBase + QStringLiteral("??.qm")}, QDir::Files,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString code = it.next().right(5).chopped(3); // "…_pl.qm" → "pl"
+            if (!available.contains(code)) available.append(code);
+        }
     }
+    QStringList languages;
+    languages << QStringLiteral("en") << available;
+    languages.removeDuplicates();
+    languages.sort();
+
+    auto *translator = new QTranslator(&app);
+    auto loadCatalog = [translator](const QString &code) {
+        if (code == QLatin1String("en")) return false;
+        const QString file = catalogBase + code + QStringLiteral(".qm");
+        for (const auto &dir : catalogDirs)
+            if (translator->load(QDir(dir).filePath(file))) return true;
+        return false;
+    };
+    auto resolveLanguage = [languages](const QString &wanted) {
+        if (wanted != QLatin1String("system")) return wanted;
+        const QString sys = QLocale::system().name().left(2).toLower();
+        return languages.contains(sys) ? sys : QStringLiteral("en");
+    };
+
+    const QString startupLang = resolveLanguage(settings->language());
+    if (loadCatalog(startupLang))
+        app.installTranslator(translator);
+    else if (startupLang != QLatin1String("en"))
+        qInfo("No catalog for \"%s\" — UI stays English", qPrintable(startupLang));
 
     auto *monitor = new SystemMonitor(&app);
     // Low-resource mode never samples faster than once every 2 s.
@@ -144,6 +170,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     QObject::connect(&engine, &QQmlApplicationEngine::quit, &app, &QApplication::quit);
     auto *controller = new AppController(&engine, monitor, settings, &app);
+    controller->setLanguages(languages);
     engine.rootContext()->setContextProperty(QStringLiteral("App"), controller);
     engine.rootContext()->setContextProperty(QStringLiteral("Settings"), settings);
     engine.rootContext()->setContextProperty(QStringLiteral("Monitor"), monitor);
@@ -176,15 +203,11 @@ int main(int argc, char *argv[]) {
                                   settings->historyRetentionHours(), settings->historyMaxMb());
     });
     QObject::connect(settings, &SettingsController::languageChanged, controller,
-                     [controller, settings, &app, translator]() {
+                     [controller, settings, &app, translator, loadCatalog, resolveLanguage]() {
         // switching language: swap catalog then rebuild the QML tree
         app.removeTranslator(translator);
-        QString lang = settings->language();
-        if (lang == QLatin1String("system"))
-            lang = QLocale::system().language() == QLocale::Polish ? QStringLiteral("pl") : QStringLiteral("en");
-        if (lang == QLatin1String("pl"))
-            for (const auto &c : candidates)
-                if (translator->load(c)) { app.installTranslator(translator); break; }
+        if (loadCatalog(resolveLanguage(settings->language())))
+            app.installTranslator(translator);
         controller->applyLanguage();
     });
 

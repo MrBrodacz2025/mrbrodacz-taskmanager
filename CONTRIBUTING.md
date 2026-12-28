@@ -54,10 +54,12 @@ The interface is English by source, translated through `.ts` catalogs:
 
 1. Extract the strings: `lupdate CMakeLists.txt -no-obsolete -ts i18n/mrbrodacz-taskmanager_<code>.ts`
 2. Translate the new file (fill every `<translation>` element).
-3. Add it to `TS_FILES` in `CMakeLists.txt` — `lrelease` compiles it during a normal build.
+3. Rebuild. `CMakeLists.txt` globs `i18n/*.ts`, and the running app lists whatever
+   `.qm` files it finds — no CMake, QML or `main.cpp` edit is needed.
 
 `main.cpp` loads `mrbrodacz-taskmanager_<code>.qm` and falls back to English when a
-catalog is missing, so a partial translation can never break startup.
+catalog is missing, so a partial translation can never break startup. Language names in Settings come from `QLocale::nativeLanguageName()`, so they are
+already correct for any code Qt knows about.
 
 ## Versioning
 

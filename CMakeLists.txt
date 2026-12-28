@@ -127,7 +127,9 @@ qt_add_qml_module(mrbrodacz-taskmanager
 )
 
 if(Qt6LinguistTools_FOUND)
-    set(TRANSPORT_TS_FILES i18n/mrbrodacz-taskmanager_pl.ts)
+    # Any i18n/*.ts is compiled in; the runtime discovers which codes exist, so a new
+    # language never needs a CMake or QML edit. CONFIGURE_DEPENDS re-globs on rebuild.
+    file(GLOB TRANSPORT_TS_FILES CONFIGURE_DEPENDS i18n/*.ts)
     qt_add_translations(mrbrodacz-taskmanager
         TS_FILES ${TRANSPORT_TS_FILES}
         RESOURCE_PREFIX /i18n

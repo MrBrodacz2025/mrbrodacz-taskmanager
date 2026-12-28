@@ -18,6 +18,7 @@ class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool minimizedToTray READ minimizedToTray NOTIFY visibilityChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QStringList languages READ languages CONSTANT)
     Q_PROPERTY(int uiScale READ uiScale NOTIFY uiScaleChanged)
 
 public:
@@ -28,6 +29,8 @@ public:
     bool minimizedToTray() const { return hiddenToTray_; }
     QString appVersion() const;
     int uiScale() const;
+    QStringList languages() const { return languages_; }
+    void setLanguages(const QStringList &codes) { languages_ = codes; }
 
 public slots:
     void registerWindow(QQuickWindow *window);
@@ -55,6 +58,7 @@ public slots:
     Q_INVOKABLE QString env(const QString &name) const; // for dev/test flags only
     Q_INVOKABLE bool saveScreenshot(const QString &path) const; // dev/test aid
     Q_INVOKABLE QString cpuBrand() const;                   // /proc/cpuinfo vendor/model string
+    Q_INVOKABLE QString languageName(const QString &code) const; // native name of a UI language
 
 signals:
     void visibilityChanged();
@@ -73,4 +77,5 @@ private:
     bool hiddenToTray_ = false;
     QTimer *geometryTimer_ = nullptr;
     bool startHiddenOverride_ = false;
+    QStringList languages_;   // UI language codes with a compiled catalog (plus "en")
 };

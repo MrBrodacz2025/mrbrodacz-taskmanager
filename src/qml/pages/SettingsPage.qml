@@ -55,13 +55,14 @@ Item {
         { value: "175", label: qsTr("175 %") },
         { value: "200", label: qsTr("200 %") }
     ]
-    // main.cpp resolves "system" from QLocale::system() and only loads a
-    // catalog for "pl"; anything else stays English.
-    readonly property var langOptions: [
-        { value: "system", label: qsTr("Follow system") },
-        { value: "pl",     label: qsTr("Polski") },
-        { value: "en",     label: qsTr("English") }
-    ]
+    // App.languages is built in main.cpp from the compiled catalogs it finds, so a
+    // new .ts file shows up here without touching this page.
+    readonly property var langOptions: {
+        const options = [{ value: "system", label: qsTr("Follow system") }]
+        for (const code of App.languages)
+            options.push({ value: code, label: App.languageName(code) })
+        return options
+    }
     readonly property var chartKeys: [
         { key: "cpu",  label: qsTr("CPU") },
         { key: "mem",  label: qsTr("Memory") },

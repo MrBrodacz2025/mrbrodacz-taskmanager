@@ -96,8 +96,11 @@ lupdate CMakeLists.txt -no-obsolete -ts i18n/mrbrodacz-taskmanager_pl.ts
 ```
 
 `qt_add_translations(... RESOURCE_PREFIX /i18n)` compiles the `.qm` files into the
-application's resources. Switching language in Settings reloads the QML tree. If no
-compiled catalog is found the UI stays English — a fallback, never an error.
+application's resources; the list it is given is a `file(GLOB … CONFIGURE_DEPENDS
+i18n/*.ts)`, so a new `.ts` is compiled after one reconfigure. At startup `main.cpp`
+scans the same prefixes for `mrbrodacz-taskmanager_??.qm` and builds the Settings list
+from what exists. Switching language reloads the QML tree. If no compiled catalog is
+found the UI stays English — a fallback, never an error.
 
 ## 5. RPM
 

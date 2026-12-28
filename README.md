@@ -169,9 +169,11 @@ rebuilt when you switch language in **Settings**.
 "Follow system" picks the catalog from the desktop locale and falls back to English
 when no catalog matches, so a missing translation can never stop the app from starting.
 
-Adding a language is a two-step job: run `lupdate` to extract the strings, translate
-the new `.ts`, and add it to `TS_FILES` in `CMakeLists.txt`. `lrelease` runs as part of
-the normal build. Contributions welcome — see [CONTRIBUTING](CONTRIBUTING.md).
+Adding a language is a translation job, not a code change: run `lupdate` to extract the
+strings, translate the new `.ts`, rebuild. `CMakeLists.txt` globs `i18n/*.ts` and the app
+discovers the compiled codes at startup, so the language appears in Settings on its own.
+`lrelease` runs as part of the normal build. Contributions welcome —
+see [CONTRIBUTING](CONTRIBUTING.md).
 
 ---
 
