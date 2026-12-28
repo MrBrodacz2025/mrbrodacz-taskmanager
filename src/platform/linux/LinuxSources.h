@@ -42,4 +42,9 @@ private:
     QHash<QString, DiskIdentity> identities_;
 };
 
+class LinuxNetSource : public INetSource {
+public:
+    QVector<NetInterface> readInterfaces() override;
+};
+
 } // namespace platform

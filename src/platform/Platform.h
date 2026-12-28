@@ -23,6 +23,7 @@ public:
         CpuTelemetry,
         MemoryTelemetry,
         DiskTelemetry,
+        NetworkTelemetry,
     };
 
     // Created on first use and kept for the life of the process: the sources hold
@@ -35,6 +36,7 @@ public:
     ICpuSource *cpu() const { return cpu_.get(); }
     IMemorySource *memory() const { return memory_.get(); }
     IDiskSource *disk() const { return disk_.get(); }
+    INetSource *net() const { return net_.get(); }
 
     // "linux" today; the empty string means no backend was compiled in, which the
     // About page shows so a screenshot can never be mistaken for a real reading.
@@ -50,6 +52,7 @@ private:
     std::unique_ptr<ICpuSource> cpu_;
     std::unique_ptr<IMemorySource> memory_;
     std::unique_ptr<IDiskSource> disk_;
+    std::unique_ptr<INetSource> net_;
     QString osId_;
 };
 

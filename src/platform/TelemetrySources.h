@@ -56,4 +56,17 @@ public:
     virtual std::optional<quint64> usedBytesFor(const QString &mountPoint) = 0;
 };
 
+class INetSource {
+public:
+    virtual ~INetSource() = default;
+
+    // Called at the refresh cadence, so the implementation is the place that decides
+    // what may be stale: an interface list has to be current to notice a cable being
+    // unplugged, while an SSID is fetched from a cached round to the network service
+    // instead of at the same rate. An empty vector means the platform could not be
+    // asked, which the collector treats as "keep the last sample", never as "no
+    // traffic".
+    virtual QVector<NetInterface> readInterfaces() = 0;
+};
+
 } // namespace platform

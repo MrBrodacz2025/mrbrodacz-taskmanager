@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QVariant>
 
+namespace platform { class INetSource; }
+
 class NetCollector : public QObject {
     Q_OBJECT
     Q_PROPERTY(double rxRate READ rxRate NOTIFY rateChanged)
@@ -20,7 +22,11 @@ class NetCollector : public QObject {
     Q_PROPERTY(bool hasEthernet READ hasEthernet NOTIFY interfacesChanged)
 
 public:
-    explicit NetCollector(QObject *parent = nullptr) : QObject(parent) { timer_.start(); }
+    // The source is borrowed: platform::Platform owns it for the life of the process.
+    // nullptr means the running system has no network backend, and then no interface is
+    // ever published — not an idle link.
+    explicit NetCollector(platform::INetSource *source, QObject *parent = nullptr)
+        : QObject(parent), source_(source) { timer_.start(); }
 
 public slots:
     void refresh();
@@ -50,6 +56,7 @@ private:
 
     struct Prev { quint64 rx, tx; };
     struct IfHist { Series rx, tx; };
+    platform::INetSource *source_;
     QHash<QString, Prev> prev_;
     QHash<QString, IfHist> ifHist_;
     int windowSeconds_ = 60;

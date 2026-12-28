@@ -7,6 +7,14 @@
 #include <QHash>
 #include <QSet>
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusVariant>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QVariant>
+
 #include <sys/statvfs.h>
 
 namespace platform {
@@ -217,6 +225,134 @@ std::optional<quint64> LinuxDiskSource::usedBytesFor(const QString &mountPoint) 
     if (statvfs(mountPoint.toLocal8Bit().constData(), &st) != 0 || st.f_blocks == 0)
         return std::nullopt;
     return (st.f_blocks - st.f_bfree) * quint64(st.f_frsize);
+}
+
+namespace {
+
+// NetworkManager answers one Properties.Get per call; that is deliberate. GetAll has
+// a demarshalling pitfall with the variant map, and these paths are hit from the
+// refresh tick, so the few properties actually shown are cheaper to name.
+QVariant nmProp(const QString &path, const QString &iface, const QString &name) {
+    QDBusMessage req = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.NetworkManager"), path,
+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    req.setArguments({iface, name});
+    const QDBusMessage rep = QDBusConnection::systemBus().call(req, QDBus::NoBlock);
+    if (rep.type() != QDBusMessage::ReplyMessage || rep.arguments().isEmpty())
+        return {};
+    return rep.arguments().first().value<QDBusVariant>().variant();
+}
+
+QList<QDBusObjectPath> nmPaths(const QVariant &v) {
+    QList<QDBusObjectPath> out;
+    if (!v.canConvert<QVariantList>()) return out;
+    for (const QVariant &e : v.value<QVariantList>())
+        if (e.canConvert<QDBusObjectPath>()) out.append(qvariant_cast<QDBusObjectPath>(e));
+    return out;
+}
+
+QString nmSsid(const QByteArray &raw) {
+    return raw.isEmpty() ? QString() : QString::fromUtf8(raw).trimmed();
+}
+
+// Best-effort Wi-Fi details over NetworkManager (no root). Empty when NM is
+// absent or nothing is connected — the UI then honestly shows "—".
+QVariantMap nmWifiInfo() {
+    static QElapsedTimer ttl;
+    static QVariantMap cache;
+    if (ttl.isValid() && ttl.elapsed() < 5000) return cache; // refresh at most every 5 s
+    ttl.start();
+
+    QVariantMap out;
+    const QString svc = QStringLiteral("org.freedesktop.NetworkManager");
+    if (!QDBusConnection::systemBus().isConnected()) return cache = out;
+
+    const auto acs = nmPaths(nmProp(QStringLiteral("/org/freedesktop/NetworkManager"),
+                                    svc, QStringLiteral("ActiveConnections")));
+    for (const QDBusObjectPath &ac : acs) {
+        const QString active = svc + QStringLiteral(".Connection.Active");
+        if (nmProp(ac.path(), active, QStringLiteral("Type")).toString()
+                != QLatin1String("802-11-wireless"))
+            continue;
+        for (const QDBusObjectPath &dev : nmPaths(nmProp(ac.path(), active, QStringLiteral("Devices")))) {
+            const QString ifaceName = nmProp(dev.path(), svc + QStringLiteral(".Device"),
+                                             QStringLiteral("Interface")).toString();
+            if (ifaceName.isEmpty()) continue;
+            QVariantMap info;
+            info[QStringLiteral("ssid")] = nmSsid(qvariant_cast<QByteArray>(
+                nmProp(dev.path(), svc + QStringLiteral(".Device.Wireless"), QStringLiteral("SSID"))));
+            const auto aps = nmPaths(nmProp(dev.path(), svc + QStringLiteral(".Device.Wireless"),
+                                            QStringLiteral("AccessPoints")));
+            if (!aps.isEmpty()) {
+                const QString ap = aps.first().path();
+                const QString apIface = svc + QStringLiteral(".AccessPoint");
+                info[QStringLiteral("freqMhz")] = nmProp(ap, apIface, QStringLiteral("Frequency")).toUInt();
+                info[QStringLiteral("strength")] = nmProp(ap, apIface, QStringLiteral("Strength")).toUInt();
+            }
+            out.insert(ifaceName, info);
+        }
+    }
+    return cache = out;
+}
+
+} // namespace
+
+QVector<NetInterface> LinuxNetSource::readInterfaces() {
+    const QByteArray data = sysfs::read(QStringLiteral("/proc/net/dev"));
+    if (data.isEmpty()) return {};
+
+    QVector<NetInterface> out;
+    QVariantMap wifiInfo;
+    bool wifiInfoRead = false;
+
+    for (const QByteArray &raw : data.split('\n')) {
+        const auto n = parsers::parseNetDevLine(QByteArrayView(raw));
+        // Loopback is dropped here rather than in the collector: "lo" is a Linux device
+        // name, and every backend has some interface that only counts its own traffic.
+        if (!n || n->name == QLatin1String("lo")) continue;
+
+        const QString sys = QStringLiteral("/sys/class/net/") + n->name + QLatin1Char('/');
+        NetInterface i;
+        i.name = n->name;
+        i.rxBytes = n->rxBytes;
+        i.txBytes = n->txBytes;
+        i.wireless = QDir(sys + QStringLiteral("wireless")).exists()
+                     || QFile::exists(sys + QStringLiteral("phy80211"));
+        i.state = sysfs::readText(sys + QStringLiteral("operstate"));
+        i.speedMbps = sysfs::readNumber(sys + QStringLiteral("speed"));
+
+        if (i.wireless) {
+            // The NetworkManager round trip is paid once per tick at most, and not at
+            // all on a machine with no wireless card.
+            if (!wifiInfoRead) { wifiInfo = nmWifiInfo(); wifiInfoRead = true; }
+            const QVariantMap nm = wifiInfo.value(i.name).toMap();
+            if (!nm.isEmpty()) {
+                WifiAssociation a;
+                a.ssid = nm.value(QStringLiteral("ssid")).toString();
+                if (nm.contains(QStringLiteral("freqMhz")))
+                    a.freqMhz = nm.value(QStringLiteral("freqMhz")).toUInt();
+                if (nm.contains(QStringLiteral("strength")))
+                    a.strength = nm.value(QStringLiteral("strength")).toUInt();
+                i.association = a;
+            }
+            // Legacy link quality from /proc/net/wireless ("wlan0  65  -47  40"), still
+            // the only in-kernel signal reading that needs no privilege.
+            static const QString wireless = QStringLiteral("/proc/net/wireless");
+            for (const QString &l : sysfs::lines(sysfs::read(wireless))) {
+                if (l.startsWith(i.name)) {
+                    const auto f = l.simplified().split(QLatin1Char(' '));
+                    if (f.size() >= 3) {
+                        auto num = [](QString s) { s.remove(QLatin1Char('.')); return s.toInt(); };
+                        i.linkQuality = num(f.at(1));
+                        i.signalDbm = num(f.at(2));
+                    }
+                    break;
+                }
+            }
+        }
+        out.append(i);
+    }
+    return out;
 }
 
 } // namespace platform

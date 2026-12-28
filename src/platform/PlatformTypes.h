@@ -100,4 +100,32 @@ struct DiskIdentity {
     std::optional<double> tempC;
 };
 
+// The access point a wireless card is holding, as the desktop's own network service
+// reports it. `ssid` may be empty for a hidden network, and both optionals stay empty
+// when the service lists no access point — the UI prints "—" for those, never channel
+// zero at zero percent.
+struct WifiAssociation {
+    QString ssid;
+    std::optional<unsigned> freqMhz;
+    std::optional<unsigned> strength;
+};
+
+// One network interface: cumulative byte counters plus what kind of link it is.
+// Loopback is not reported at all — a card counting its own traffic is not traffic.
+// `state` carries the lowercase word the UI already prints ("up", "down", "dormant"),
+// so a backend translates its own enum rather than teaching the interface layer about
+// it. `linkQuality` and `signalDbm` are the driver's legacy reporting scale; a modern
+// stack that only knows strength through the network service leaves them empty.
+struct NetInterface {
+    QString name;
+    quint64 rxBytes = 0;
+    quint64 txBytes = 0;
+    bool wireless = false;
+    QString state;
+    std::optional<double> speedMbps;
+    std::optional<int> linkQuality;
+    std::optional<int> signalDbm;
+    std::optional<WifiAssociation> association;
+};
+
 } // namespace platform
