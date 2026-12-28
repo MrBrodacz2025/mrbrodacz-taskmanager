@@ -140,9 +140,12 @@ jobs:
           # git resolves -o against its own -C directory, so the path must be absolute
           # or the tarball lands in the checkout instead of beside it. dpkg also wants
           # the archive named <source>_<upstream version>.orig.tar.xz, not a doubled one.
+          # tar behaves the same way in reverse: -C does not move where it looks for -f,
+          # so the archive is named absolutely there too.
           git -C "$GITHUB_WORKSPACE" archive --prefix="$NAME/" \
               -o "$DEB/${SRC}_$VERSION.orig.tar.xz" HEAD
-          tar -C "$DEB" -xf "${SRC}_$VERSION.orig.tar.xz"
+          test -f "$DEB/${SRC}_$VERSION.orig.tar.xz"
+          tar -C "$DEB" -xf "$DEB/${SRC}_$VERSION.orig.tar.xz"
           rm -rf "$DEB/$NAME/debian"
           cp -a "$GITHUB_WORKSPACE/packaging/debian" "$DEB/$NAME/debian"
           chmod +x "$DEB/$NAME/debian/rules"
@@ -279,11 +282,12 @@ jobs:
         # No qt6-*, no kf6-*, no qml6-module-* — this is the "random other
         # distribution" case an AppImage exists to serve. Xvfb stands in for the
         # user's display server; the bundle carries no offscreen plugin.
-        # libxcb-cursor0 is not optional: Qt 6's xcb plugin exits without it.
+        # libxcb-cursor0 is not optional: Qt 6's xcb plugin exits without it. xauth is
+        # not a recommends of xvfb, and xvfb-run fails outright when it is missing.
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            file xvfb libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig \
+            file xvfb xauth libegl1 libgl1 libopengl0 libglx-mesa0 fontconfig \
             libfreetype6 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
             libxcb1 libxcb-cursor0 ca-certificates
           echo "Qt packages installed: $(dpkg -l | grep -c 'libqt6\|qml6-module' || true)"
