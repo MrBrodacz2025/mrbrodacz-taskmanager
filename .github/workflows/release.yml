@@ -61,6 +61,11 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Trust the checkout inside the container
+        # actions/checkout writes the worktree as the runner user (uid 1001) but the
+        # container steps run as root, and git refuses to touch a foreign-owned repo.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Build RPM and SRPM
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -109,12 +114,16 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             ca-certificates git tar xz-utils dpkg-dev build-essential cmake \
-            ninja-build extra-cmake-modules pkg-config
+            ninja-build extra-cmake-modules pkg-config \
+            debhelper desktop-file-utils
           apt-get install -y -qq --no-install-recommends \
             qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-l10n-tools \
             libkirigami-dev
 
       - uses: actions/checkout@v4
+
+      - name: Trust the checkout inside the container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Build .deb
         env:
@@ -122,11 +131,14 @@ jobs:
         run: |
           NAME="mrbrodacz-taskmanager-$VERSION"
           mkdir -p ../deb
-          cp -a "$GITHUB_WORKSPACE" "../deb/$NAME"
+          # The upstream tarball is the committed snapshot, exactly like the RPM and
+          # AppImage sources: no .git, no runner leftovers inside the orig archive.
+          ( cd ../deb && git -C "$GITHUB_WORKSPACE" archive \
+              --prefix="$NAME/" -o "${NAME}_$VERSION.orig.tar.xz" HEAD )
+          ( cd ../deb && tar -xf "${NAME}_$VERSION.orig.tar.xz" )
           rm -rf "../deb/$NAME/debian"
           cp -a packaging/debian "../deb/$NAME/debian"
           chmod +x "../deb/$NAME/debian/rules"
-          ( cd ../deb && tar -cJf "${NAME}_$VERSION.orig.tar.xz" "$NAME" )
           dpkg-checkbuilddeps "../deb/$NAME/debian/control"
           ( cd "../deb/$NAME" && dpkg-buildpackage -us -uc -b )
           mkdir -p out
@@ -206,6 +218,10 @@ jobs:
           chmod +x linuxdeploy*.AppImage
           # The graphics stack and X11 come from the host: bundling a driver-side ABI
           # is how an AppImage breaks on a machine with a different GPU.
+          # linuxdeploy has an "appimage" output plugin but no "dir" one, so it is run
+          # for the deployment only and appimagetool packs the tree below. That makes
+          # its exit status useless here, so the tree itself is verified instead.
+          STATUS=0
           ./linuxdeploy.AppImage \
             --appdir="$PWD/AppDir" \
             --desktop-file="$PWD/AppDir/usr/share/applications/com.mrbrodacz.TaskManager.desktop" \
@@ -214,7 +230,11 @@ jobs:
             --exclude-library 'libOpenGL*' --exclude-library 'libGLX*' \
             --exclude-library 'libGLdispatch*' --exclude-library 'libX11*' \
             --exclude-library 'libxcb*' --exclude-library 'libwayland-*' \
-            --plugin qt --output dir
+            --plugin qt || STATUS=$?
+          echo "linuxdeploy deployment finished, status $STATUS"
+          test -e AppDir/AppRun
+          test -f AppDir/usr/lib/libQt6Core.so.6
+          test "$(find AppDir/usr/qml/org/kde/kirigami -name '*.so' | wc -l)" -gt 0
           # Pack with a locally fetched runtime: appimagetool downloads it at pack
           # time, and that download is the step most likely to fail on a runner.
           curl -fsSL -o runtime-x86_64 \

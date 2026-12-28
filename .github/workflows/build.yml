@@ -60,7 +60,9 @@ jobs:
 
       - name: Install and validate desktop file
         run: |
-          cmake --install build --prefix /usr --destdir "$PWD/root"
+          # cmake --install has no --destdir option; DESTDIR is the environment
+          # variable it honours, the same way the RPM spec installs the tree.
+          DESTDIR="$PWD/root" cmake --install build --prefix /usr
           desktop-file-validate \
             root/usr/share/applications/com.mrbrodacz.TaskManager.desktop
           test -x root/usr/bin/mrbrodacz-taskmanager
@@ -86,7 +88,6 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             ca-certificates git tar xz-utils dpkg-dev devscripts equivs \
             build-essential cmake ninja-build extra-cmake-modules pkg-config
-          qmake6 -query QT_VERSION
 
       - uses: actions/checkout@v4
 
@@ -99,9 +100,15 @@ jobs:
           sed -n '/^Build-Depends:/,/^[A-Za-z-]*:/p' packaging/debian/control \
             | grep -v '^[A-Za-z-]*:' | grep -v '^[[:space:]]*#' | tr ',' '\n' \
             | sed 's/(.*)//; s/^[[:space:]]*//; s/[[:space:]]*$//' \
+            | sed 's/^debhelper-compat$/debhelper/' \
             | grep -v '^$' | sort -u > /tmp/bd.txt
           cat /tmp/bd.txt
           xargs -a /tmp/bd.txt apt-get install -y -qq --no-install-recommends
+          # Only now is Qt present. qmake6 lives in /usr/bin on Debian but not on
+          # every Ubuntu release, so fall back to the multiarch path.
+          QMAKE="$(command -v qmake6 || echo /usr/lib/qt6/bin/qmake6)"
+          "$QMAKE" -query QT_VERSION
+          "$QMAKE" -query QT_INSTALL_QML
 
       - name: Build .deb with dpkg-buildpackage
         run: |
