@@ -98,6 +98,7 @@ private:
     QVariantList powerHistory() const { return powerHist_.valuesList(); }
 
     void probeSysfsGpus(QVariantList &devices, const QString &nvidiaDriver, bool nvmlHandled);
+    bool readNvml(QVariantList &devices, QVariantMap &procUsage);
     void recomputeLimitFlags();
 
     QVariantList devices_;
@@ -105,6 +106,7 @@ private:
     QVariantMap procUsage_;
     Series utilHist_, vramHist_, tempHist_, powerHist_;
     bool nvmlFailed_ = false;
+    bool nvmlUp_ = false; // NVML session kept between refreshes
     bool canSetPowerLimit_ = false;
     QString nvmlError_;
     PolkitRunner *polkit_ = nullptr;

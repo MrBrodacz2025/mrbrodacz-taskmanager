@@ -71,7 +71,7 @@ struct NvmlPrivate {
 GpuCollector::GpuCollector(QObject *parent) : QObject(parent) {}
 
 GpuCollector::~GpuCollector() {
-    if (nvml_ && nvml_->ok && nvml_->shutdown) nvml_->shutdown();
+    if (nvmlUp_ && nvml_ && nvml_->ok && nvml_->shutdown) nvml_->shutdown();
     delete nvml_;
 }
 
@@ -95,24 +95,125 @@ static QString lspciName(const QString &slot) {
     return out;
 }
 
+// Return codes that mean the driver session can no longer answer, so nothing
+// works until nvmlInit() runs again. Everything else (not supported, bad size,
+// timeout) is per-call and leaves the session usable.
+static bool nvmlSessionDead(int rc) {
+    return rc == 1 || rc == 9 || rc == 15 || rc == 16 || rc == 17 || rc == 18 || rc == 999;
+}
+
+// NVML is initialised once and kept open across refreshes. Each nvmlInit()
+// allocates driver-side state that NVML counts inside "used" VRAM, so pairing it
+// with a shutdown every tick made the app report its own churn: the reading
+// oscillated by ~70 MiB per second on a 16 GB card while real usage was flat.
+// A dead session is closed here and reopened by the next refresh(), which is the
+// driver-reload safety the per-cycle pair used to provide.
+bool GpuCollector::readNvml(QVariantList &devices, QVariantMap &procUsage) {
+    if (!nvml_->ok) {
+        nvmlFailed_ = true;
+        nvmlError_ = nvml_->lib.isLoaded() ? QStringLiteral("NVML ABI incomplete")
+                                           : QStringLiteral("libnvidia-ml.so.1 not found");
+        return false;
+    }
+    if (!nvmlUp_) {
+        const int rc = nvml_->init();
+        if (rc != 0) {
+            nvmlFailed_ = true;
+            nvmlError_ = nvml_->err(rc);
+            return false;
+        }
+        nvmlUp_ = true;
+    }
+
+    QVariantList devs;
+    QVariantMap usage;
+    int fatal = 0;
+    const auto call = [&fatal](int rc) {
+        if (rc != 0 && nvmlSessionDead(rc)) fatal = rc;
+        return rc == 0;
+    };
+
+    char buf[256] = {};
+    if (nvml_->driverVersion) nvml_->driverVersion(buf, sizeof(buf));
+    const QString driver = QString::fromLatin1(buf);
+    unsigned count = 0;
+    if (call(nvml_->deviceCount(&count))) {
+        for (unsigned i = 0; i < count && !fatal; ++i) {
+            nvmlDevice_t dev = nullptr;
+            if (!call(nvml_->handleByIndex(i, &dev)) || !dev) continue;
+            QVariantMap d;
+            d[QStringLiteral("index")] = int(i);
+            d[QStringLiteral("vendor")] = QStringLiteral("nvidia");
+            d[QStringLiteral("backend")] = QStringLiteral("NVML");
+            memset(buf, 0, sizeof(buf));
+            if (call(nvml_->name(dev, buf, sizeof(buf)))) d[QStringLiteral("name")] = QString::fromUtf8(buf);
+            d[QStringLiteral("driver")] = driver;
+            unsigned v = 0;
+            d[QStringLiteral("temperature")] = call(nvml_->temperature(dev, 0, &v)) ? double(v) : -1.0;
+            nvmlUtilization util{};
+            if (call(nvml_->utilRates(dev, &util))) {
+                d[QStringLiteral("utilization")] = double(util.gpu);
+                d[QStringLiteral("memUtilization")] = double(util.memory);
+            } else {
+                d[QStringLiteral("utilization")] = -1.0;
+                d[QStringLiteral("memUtilization")] = -1.0;
+            }
+            nvmlMemory mem{};
+            if (call(nvml_->memInfo(dev, &mem))) {
+                d[QStringLiteral("vramTotal")] = double(mem.total);
+                d[QStringLiteral("vramUsed")] = double(mem.used);
+            }
+            if (nvml_->clock) {
+                if (call(nvml_->clock(dev, 1, &v))) d[QStringLiteral("gpuClock")] = double(v); // GRAPHICS
+                if (call(nvml_->clock(dev, 3, &v))) d[QStringLiteral("memClock")] = double(v); // MEM
+            }
+            if (nvml_->powerUsage && call(nvml_->powerUsage(dev, &v))) d[QStringLiteral("powerWatts")] = v / 1000.0;
+            if (nvml_->powerLimit && call(nvml_->powerLimit(dev, &v))) d[QStringLiteral("powerLimit")] = v / 1000.0;
+            // Enforced-limit range (watts) for the PowerPage slider bounds.
+            unsigned pmin = 0, pmax = 0;
+            if (nvml_->powerConstraints && call(nvml_->powerConstraints(dev, &pmin, &pmax)) && pmax > 0) {
+                d[QStringLiteral("powerMinLimit")] = pmin / 1000.0;
+                d[QStringLiteral("powerMaxLimit")] = pmax / 1000.0;
+            } else {
+                d[QStringLiteral("powerMinLimit")] = -1.0;
+                d[QStringLiteral("powerMaxLimit")] = -1.0;
+            }
+            if (nvml_->fanSpeed && call(nvml_->fanSpeed(dev, &v))) d[QStringLiteral("fanPercent")] = v > 0 ? double(v) : -1.0;
+            if (nvml_->gfxTasks) {
+                unsigned n = 0;
+                call(nvml_->gfxTasks(dev, nullptr, &n));
+                if (n > 0 && n <= 512) {
+                    QVector<nvmlProcInfo> procs(n);
+                    unsigned got = n;
+                    if (call(nvml_->gfxTasks(dev, procs.data(), &got)))
+                        for (unsigned k = 0; k < got; ++k)
+                            usage.insert(QString::number(procs[k].pid), QVariantMap{
+                                {QStringLiteral("memKb"), double(procs[k].usedGpuMemory / 1024.0)}});
+                }
+            }
+            devs.append(d);
+        }
+    }
+
+    if (fatal) { // publish nothing from a half-read cycle; retry from scratch next tick
+        if (nvml_->shutdown) nvml_->shutdown();
+        nvmlUp_ = false;
+        nvmlFailed_ = true;
+        nvmlError_ = nvml_->err(fatal);
+        return false;
+    }
+    nvmlFailed_ = false;
+    nvmlError_.clear();
+    devices = devs;
+    procUsage = usage;
+    return true;
+}
+
 void GpuCollector::refresh() {
     QVariantList devices;
     QVariantMap procUsage;
 
     if (!nvml_) nvml_ = new NvmlPrivate();
-    bool nvmlWorks = false;
-
-    if (nvml_->ok) {
-        const int rc = nvml_->init();
-        if (rc == 0) nvmlWorks = true;
-        else { nvmlFailed_ = true; nvmlError_ = nvml_->err(rc); }
-    } else if (!nvml_->lib.isLoaded()) {
-        nvmlFailed_ = true;
-        nvmlError_ = QStringLiteral("libnvidia-ml.so.1 not found");
-    } else {
-        nvmlFailed_ = true;
-        nvmlError_ = QStringLiteral("NVML ABI incomplete");
-    }
 
     QString nvidiaDriver;
     { // /proc/driver/nvidia works even when NVML mismatches (module loaded)
@@ -121,72 +222,7 @@ void GpuCollector::refresh() {
         if (const auto m = re.match(info); m.hasMatch()) nvidiaDriver = m.captured(1);
     }
 
-    if (nvmlWorks) {
-        nvmlFailed_ = false;
-        nvmlError_.clear();
-        char buf[256] = {};
-        if (nvml_->driverVersion) nvml_->driverVersion(buf, sizeof(buf));
-        const QString driver = QString::fromLatin1(buf);
-        unsigned count = 0;
-        nvml_->deviceCount(&count);
-        for (unsigned i = 0; i < count; ++i) {
-            nvmlDevice_t dev = nullptr;
-            if (nvml_->handleByIndex(i, &dev) != 0 || !dev) continue;
-            QVariantMap d;
-            d[QStringLiteral("index")] = int(i);
-            d[QStringLiteral("vendor")] = QStringLiteral("nvidia");
-            d[QStringLiteral("backend")] = QStringLiteral("NVML");
-            memset(buf, 0, sizeof(buf));
-            nvml_->name(dev, buf, sizeof(buf));
-            d[QStringLiteral("name")] = QString::fromUtf8(buf);
-            d[QStringLiteral("driver")] = driver;
-            unsigned v = 0;
-            d[QStringLiteral("temperature")] = nvml_->temperature(dev, 0, &v) == 0 ? double(v) : -1.0;
-            nvmlUtilization util{};
-            if (nvml_->utilRates(dev, &util) == 0) {
-                d[QStringLiteral("utilization")] = double(util.gpu);
-                d[QStringLiteral("memUtilization")] = double(util.memory);
-            } else {
-                d[QStringLiteral("utilization")] = -1.0;
-                d[QStringLiteral("memUtilization")] = -1.0;
-            }
-            nvmlMemory mem{};
-            if (nvml_->memInfo(dev, &mem) == 0) {
-                d[QStringLiteral("vramTotal")] = double(mem.total);
-                d[QStringLiteral("vramUsed")] = double(mem.used);
-            }
-            if (nvml_->clock) {
-                if (nvml_->clock(dev, 1, &v) == 0) d[QStringLiteral("gpuClock")] = double(v); // GRAPHICS
-                if (nvml_->clock(dev, 3, &v) == 0) d[QStringLiteral("memClock")] = double(v); // MEM
-            }
-            if (nvml_->powerUsage && nvml_->powerUsage(dev, &v) == 0) d[QStringLiteral("powerWatts")] = v / 1000.0;
-            if (nvml_->powerLimit && nvml_->powerLimit(dev, &v) == 0) d[QStringLiteral("powerLimit")] = v / 1000.0;
-            // Enforced-limit range (watts) for the PowerPage slider bounds.
-            unsigned pmin = 0, pmax = 0;
-            if (nvml_->powerConstraints && nvml_->powerConstraints(dev, &pmin, &pmax) == 0 && pmax > 0) {
-                d[QStringLiteral("powerMinLimit")] = pmin / 1000.0;
-                d[QStringLiteral("powerMaxLimit")] = pmax / 1000.0;
-            } else {
-                d[QStringLiteral("powerMinLimit")] = -1.0;
-                d[QStringLiteral("powerMaxLimit")] = -1.0;
-            }
-            if (nvml_->fanSpeed && nvml_->fanSpeed(dev, &v) == 0) d[QStringLiteral("fanPercent")] = v > 0 ? double(v) : -1.0;
-            if (nvml_->gfxTasks) {
-                unsigned n = 0;
-                nvml_->gfxTasks(dev, nullptr, &n);
-                if (n > 0 && n <= 512) {
-                    QVector<nvmlProcInfo> procs(n);
-                    unsigned got = n;
-                    if (nvml_->gfxTasks(dev, procs.data(), &got) == 0)
-                        for (unsigned k = 0; k < got; ++k)
-                            procUsage.insert(QString::number(procs[k].pid), QVariantMap{
-                                {QStringLiteral("memKb"), double(procs[k].usedGpuMemory / 1024.0)}});
-                }
-            }
-            devices.append(d);
-        }
-        if (nvml_->shutdown) nvml_->shutdown(); // init/shutdown per cycle keeps us safe across driver reloads
-    }
+    const bool nvmlWorks = readNvml(devices, procUsage);
 
     probeSysfsGpus(devices, nvidiaDriver, nvmlWorks);
 

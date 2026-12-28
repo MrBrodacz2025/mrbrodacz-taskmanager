@@ -115,20 +115,22 @@ Flickable {
                     Layout.fillWidth: true
                     spacing: 5
                     Repeater {
-                        model: root.topUsers
+                        model: root.topUsers.length
                         delegate: RowLayout {
-                            required property var modelData
+                            id: vramProcRow
+                            required property int index
+                            readonly property var d: root.topUsers[index]
                             Layout.fillWidth: true
                             spacing: 8
-                            Text { text: modelData.pid; font.family: "monospace"; font.pixelSize: 11; color: Theme.subtext; Layout.preferredWidth: 52 }
+                            Text { text: d.pid; font.family: "monospace"; font.pixelSize: 11; color: Theme.subtext; Layout.preferredWidth: 52 }
                             Meter {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 5
-                                value: Monitor.gpu.vramTotal > 0 ? Math.min(100, modelData.mb * 1024 * 1024 / Monitor.gpu.vramTotal * 100) : 0
+                                value: Monitor.gpu.vramTotal > 0 ? Math.min(100, d.mb * 1024 * 1024 / Monitor.gpu.vramTotal * 100) : 0
                                 overrideColor: Theme.vramColor
                                 autoColor: false
                             }
-                            Text { text: App.fmtBytes(modelData.mb * 1024 * 1024); font.pixelSize: 11; color: Theme.text }
+                            Text { text: App.fmtBytes(d.mb * 1024 * 1024); font.pixelSize: 11; color: Theme.text }
                         }
                     }
                 }

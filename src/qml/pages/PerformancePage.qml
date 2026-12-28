@@ -577,9 +577,14 @@ Flickable {
             SectionTitle { text: qsTr("Physical devices") }
 
             Repeater {
-                model: Monitor.disk.devices
+                // Count model, so a 1 s refresh updates the rows in place instead of
+                // rebuilding them and replaying their entry animations.
+                model: Monitor.disk.devices.length
                 delegate: Rectangle {
-                    required property var modelData
+                    id: perfDiskRow
+                    required property int index
+                    readonly property var d: Monitor.disk.devices[index]
+                    visible: d !== undefined
                     Layout.fillWidth: true
                     implicitHeight: 64
                     radius: Theme.radiusSmall
@@ -596,15 +601,15 @@ Flickable {
                             spacing: 2
                             Layout.fillWidth: true
                             Text {
-                                text: String(modelData.name || "")
+                                text: String(d.name || "")
                                 font.family: "monospace"
                                 font.pixelSize: 12
                                 font.bold: true
                                 color: Theme.text
                             }
                             Text {
-                                text: modelData.model && String(modelData.model).length > 0
-                                    ? String(modelData.model) : qsTr("no model string")
+                                text: d.model && String(d.model).length > 0
+                                    ? String(d.model) : qsTr("no model string")
                                 font.pixelSize: 11
                                 color: Theme.subtext
                                 elide: Text.ElideRight
@@ -612,11 +617,11 @@ Flickable {
                             }
                         }
                         Badge {
-                            text: String(modelData.type || "—")
-                            tint: modelData.rotational ? Theme.warning : Theme.success
+                            text: String(d.type || "—")
+                            tint: d.rotational ? Theme.warning : Theme.success
                         }
                         Text {
-                            text: App.fmtBytes(modelData.sizeBytes)
+                            text: App.fmtBytes(d.sizeBytes)
                             font.family: "monospace"
                             font.pixelSize: 11
                             color: Theme.subtext
@@ -624,7 +629,7 @@ Flickable {
                             horizontalAlignment: Text.AlignRight
                         }
                         Text {
-                            text: "↓ " + App.fmtRate(Number(modelData.readRate))
+                            text: "↓ " + App.fmtRate(Number(d.readRate))
                             font.family: "monospace"
                             font.pixelSize: 11
                             color: Theme.text
@@ -632,7 +637,7 @@ Flickable {
                             horizontalAlignment: Text.AlignRight
                         }
                         Text {
-                            text: "↑ " + App.fmtRate(Number(modelData.writeRate))
+                            text: "↑ " + App.fmtRate(Number(d.writeRate))
                             font.family: "monospace"
                             font.pixelSize: 11
                             color: Theme.text

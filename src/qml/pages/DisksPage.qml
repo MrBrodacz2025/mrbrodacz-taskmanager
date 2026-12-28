@@ -13,6 +13,7 @@ Flickable {
 
     property int selectedIdx: 0
     readonly property var devs: Monitor.disk.devices
+    readonly property int devCount: devs.length
     readonly property var sel: devs.length > 0 ? devs[Math.min(selectedIdx, devs.length - 1)] : null
     readonly property var selHist: sel ? (Monitor.disk.deviceHistory[sel.name] || null) : null
     readonly property real selUsed: sel ? (sel.usedBytes || 0) : 0
@@ -89,10 +90,16 @@ Flickable {
                 iconSource: "drive-harddisk"
                 tint: Theme.diskColor
                 Repeater {
-                    model: root.devs
+                    // Count model, not the device list: a list model is a fresh array
+                    // every 1 s tick, so the Repeater destroyed and rebuilt all rows and
+                    // restarted their entry animations. Capacity percentages are static,
+                    // yet the bars pulsed from empty once per second.
+                    model: root.devCount
                     delegate: Rectangle {
+                        id: diskRow
                         required property int index
-                        required property var modelData
+                        readonly property var d: index < root.devs.length ? root.devs[index] : null
+                        visible: d !== null
                         Layout.fillWidth: true
                         Layout.preferredHeight: 64
                         radius: Theme.radiusSmall
@@ -109,10 +116,10 @@ Flickable {
                                 spacing: 8
                                 Layout.fillWidth: true
                                 Kirigami.Icon { Layout.preferredWidth: 16; Layout.preferredHeight: 16; source: "drive-harddisk"; isMask: true; color: Theme.subtext }
-                                Text { text: modelData.name; font.pixelSize: 12; font.bold: true; color: Theme.text }
+                                Text { text: diskRow.d.name; font.pixelSize: 12; font.bold: true; color: Theme.text }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: "%1 · %2".arg(App.fmtBytes(modelData.sizeBytes)).arg(modelData.type)
+                                    text: "%1 · %2".arg(App.fmtBytes(diskRow.d.sizeBytes)).arg(diskRow.d.type)
                                     font.pixelSize: 11
                                     color: Theme.subtext
                                 }
@@ -123,14 +130,14 @@ Flickable {
                                 Meter {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 5
-                                    value: modelData.sizeBytes > 0 && modelData.usedBytes !== undefined
-                                        ? 100 * modelData.usedBytes / modelData.sizeBytes : 0
+                                    value: diskRow.d.sizeBytes > 0 && diskRow.d.usedBytes !== undefined
+                                        ? 100 * diskRow.d.usedBytes / diskRow.d.sizeBytes : 0
                                     overrideColor: Theme.diskColor
                                     autoColor: false
                                 }
                                 Text {
-                                    text: modelData.sizeBytes > 0 && modelData.usedBytes !== undefined
-                                        ? App.fmtNum(100 * modelData.usedBytes / modelData.sizeBytes, 0) + " %" : "—"
+                                    text: diskRow.d.sizeBytes > 0 && diskRow.d.usedBytes !== undefined
+                                        ? App.fmtNum(100 * diskRow.d.usedBytes / diskRow.d.sizeBytes, 0) + " %" : "—"
                                     font.pixelSize: 11
                                     color: Theme.subtext
                                 }

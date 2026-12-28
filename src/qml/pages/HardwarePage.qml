@@ -141,11 +141,15 @@ Flickable {
         SectionTitle { text: qsTr("Graphics") }
 
         Repeater {
-            model: Monitor.gpu.devices
+            // Count model: the device list is a new array on every 1 s tick, and a
+            // list model makes Repeater destroy and rebuild each card, restarting all
+            // of its entry animations. Indexing the property keeps the cards alive.
+            model: Monitor.gpu.devices.length
             delegate: Rectangle {
                 id: gpuCard
-                required property var modelData
-                property var d: modelData
+                required property int index
+                property var d: Monitor.gpu.devices[index]
+                visible: d !== undefined
 
                 Layout.fillWidth: true
                 implicitHeight: gpuCardCol.implicitHeight + 32
@@ -357,12 +361,13 @@ Flickable {
         SectionTitle { text: qsTr("Storage") }
 
         Repeater {
-            model: Monitor.disk.devices
+            model: Monitor.disk.devices.length
             delegate: Rectangle {
                 id: diskCard
-                required property var modelData
-                property var d: modelData
-                property var mountList: d.mounts !== undefined ? d.mounts : []
+                required property int index
+                property var d: Monitor.disk.devices[index]
+                visible: d !== undefined
+                property var mountList: d && d.mounts !== undefined ? d.mounts : []
 
                 Layout.fillWidth: true
                 implicitHeight: diskCardCol.implicitHeight + 32

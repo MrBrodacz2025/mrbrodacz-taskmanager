@@ -12,6 +12,7 @@ Flickable {
     clip: true
 
     readonly property var gpus: Monitor.gpu.devices
+    readonly property int gpuCount: gpus.length
 
     ColumnLayout {
         id: col
@@ -82,17 +83,22 @@ Flickable {
 
         // ---- per-card sections -------------------------------------------------
         Repeater {
-            model: root.gpus
+            // Count model: the device list is a new array every tick, which made the
+            // Repeater rebuild each card section per second - restarting the VRAM bar
+            // animation and re-drawing the utilization chart from an empty series.
+            model: root.gpuCount
             delegate: ColumnLayout {
-                required property var modelData
+                id: gpuCard
                 required property int index
+                readonly property var d: index < root.gpus.length ? root.gpus[index] : {}
+                visible: index < root.gpus.length
                 Layout.fillWidth: true
                 spacing: Theme.gridSpacing
 
                 SectionTitle {
                     text: index === 0 && root.gpus.length > 1
-                        ? "%1 (%2)".arg(modelData.name).arg(qsTr("primary"))
-                        : modelData.name
+                        ? "%1 (%2)".arg(d.name).arg(qsTr("primary"))
+                        : d.name
                 }
 
                 RowLayout {
@@ -130,16 +136,16 @@ Flickable {
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 7
-                            KVRow { label: qsTr("Model"); value: modelData.name || "—" }
-                            KVRow { label: qsTr("Driver"); value: modelData.driver || "—" }
-                            KVRow { label: qsTr("Source"); value: modelData.backend || "—" }
-                            KVRow { label: qsTr("Core clock"); value: modelData.gpuClock > 0 ? Math.round(modelData.gpuClock) + " MHz" : "—" }
-                            KVRow { label: qsTr("Memory clock"); value: modelData.memClock > 0 ? Math.round(modelData.memClock) + " MHz" : "—" }
-                            KVRow { label: qsTr("Temperature"); value: App.fmtTemp(modelData.temperature); valueColor: Theme.tempColor(modelData.temperature) }
-                            KVRow { label: qsTr("Fan"); value: modelData.fanPercent >= 0 ? App.fmtNum(modelData.fanPercent, 0) + " %" : "—" }
-                            KVRow { label: qsTr("Power"); value: modelData.powerWatts > 0
-                                ? "%1 W / %2 W".arg(App.fmtNum(modelData.powerWatts, 1)).arg(modelData.powerLimit > 0 ? App.fmtNum(modelData.powerLimit, 0) : "—") : "—" }
-                            KVRow { label: qsTr("Memory utilization"); value: modelData.memUtilization >= 0 ? App.fmtNum(modelData.memUtilization, 0) + " %" : "—" }
+                            KVRow { label: qsTr("Model"); value: d.name || "—" }
+                            KVRow { label: qsTr("Driver"); value: d.driver || "—" }
+                            KVRow { label: qsTr("Source"); value: d.backend || "—" }
+                            KVRow { label: qsTr("Core clock"); value: d.gpuClock > 0 ? Math.round(d.gpuClock) + " MHz" : "—" }
+                            KVRow { label: qsTr("Memory clock"); value: d.memClock > 0 ? Math.round(d.memClock) + " MHz" : "—" }
+                            KVRow { label: qsTr("Temperature"); value: App.fmtTemp(d.temperature); valueColor: Theme.tempColor(d.temperature) }
+                            KVRow { label: qsTr("Fan"); value: d.fanPercent >= 0 ? App.fmtNum(d.fanPercent, 0) + " %" : "—" }
+                            KVRow { label: qsTr("Power"); value: d.powerWatts > 0
+                                ? "%1 W / %2 W".arg(App.fmtNum(d.powerWatts, 1)).arg(d.powerLimit > 0 ? App.fmtNum(d.powerLimit, 0) : "—") : "—" }
+                            KVRow { label: qsTr("Memory utilization"); value: d.memUtilization >= 0 ? App.fmtNum(d.memUtilization, 0) + " %" : "—" }
                         }
                     }
                 }
@@ -149,18 +155,18 @@ Flickable {
                     title: qsTr("Video memory (VRAM)")
                     iconSource: "memory"
                     tint: Theme.vramColor
-                    visible: modelData.vramTotal > 0
+                    visible: d.vramTotal > 0
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
                         Text {
-                            text: "%1 / %2".arg(App.fmtBytes(modelData.vramUsed)).arg(App.fmtBytes(modelData.vramTotal))
+                            text: "%1 / %2".arg(App.fmtBytes(d.vramUsed)).arg(App.fmtBytes(d.vramTotal))
                             font: Qt.font({ pixelSize: 18, weight: Font.DemiBold })
                             color: Theme.vramColor
                         }
                         Item { Layout.fillWidth: true }
                         Text {
-                            text: App.fmtNum(100 * modelData.vramUsed / modelData.vramTotal, 0) + " %"
+                            text: App.fmtNum(100 * d.vramUsed / d.vramTotal, 0) + " %"
                             font.pixelSize: 13
                             color: Theme.subtext
                         }
@@ -168,7 +174,7 @@ Flickable {
                     Meter {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 8
-                        value: modelData.vramTotal > 0 ? 100 * modelData.vramUsed / modelData.vramTotal : 0
+                        value: d.vramTotal > 0 ? 100 * d.vramUsed / d.vramTotal : 0
                         overrideColor: Theme.vramColor
                         autoColor: false
                     }

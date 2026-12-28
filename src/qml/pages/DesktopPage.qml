@@ -182,20 +182,22 @@ Flickable {
                 onClicked: root.navigate(8)
 
                 Repeater {
-                    model: Monitor.disk.devices.slice(0, 4)
+                    model: Math.min(Monitor.disk.devices.length, 4)
                     delegate: RowLayout {
-                        required property var modelData
+                        id: dashDiskRow
+                        required property int index
+                        readonly property var d: Monitor.disk.devices[index]
                         Layout.fillWidth: true
                         Layout.topMargin: 2
                         spacing: 8
-                        Text { text: modelData.name; font.pixelSize: 11; color: Theme.subtext }
+                        Text { text: d.name; font.pixelSize: 11; color: Theme.subtext }
                         Meter {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 4
-                            value: modelData.busy
+                            value: d.busy
                             overrideColor: Theme.diskColor
                         }
-                        Text { text: App.fmtBytes(modelData.sizeBytes); font.pixelSize: 11; color: Theme.text }
+                        Text { text: App.fmtBytes(d.sizeBytes); font.pixelSize: 11; color: Theme.text }
                     }
                 }
             }

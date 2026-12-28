@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- The GPU page stopped reporting its own polling as VRAM usage. NVML was initialised
+  and shut down on every refresh cycle, and each `nvmlInit()` allocates driver-side
+  state that NVML counts as used memory, so the reading oscillated by ~70 MiB per
+  second on an otherwise idle card. One NVML session is now reused across refreshes
+  and reopened only when the driver goes away underneath it.
+- Live lists stopped re-creating their rows on every refresh. The GPU, VRAM, Disks,
+  Performance, Dashboard and Hardware pages fed a freshly built device array into
+  `Repeater.model` once per second, which made Repeater destroy and rebuild every
+  delegate and replay its entry animations — bars grew from zero and charts redrew
+  even when the underlying number never changed, such as a disk's fill percentage.
+  Those repeaters now model a stable row count and index into the live list, so a
+  tick updates the existing rows in place.
+
 ## [1.1.0] — 2026-12-28
 
 ### Added
@@ -40,4 +56,5 @@ All notable changes to this project are documented here. The format follows
 - RPM packaging (`packaging/rpm/`), Flatpak manifest (`packaging/flatpak/`),
   `install.sh` / `uninstall.sh`, and the Polish translation catalog.
 
+[Unreleased]: ../../compare/v1.1.0...HEAD
 [1.1.0]: ../../releases/tag/v1.1.0
